@@ -1,0 +1,12 @@
+appId: in.sukhochaya.hrms
+---
+- launchApp
+- tapOn: "+91..."
+- inputText: "+919830000002"
+- tapOn: "••••••••"
+- inputText: "Sukhochaya@2026"
+- tapOn: "Sign In"
+- assertVisible: "ORG ATTENDANCE COCKPIT"
+- tapOn: "Suite"
+- tapOn: "Live Floor & Biometric Monitor"
+- assertVisible: "BIOMETRIC DEVICES"

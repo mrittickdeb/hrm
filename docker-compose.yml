@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sukhochaya_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hrm
+      POSTGRES_PASSWORD: hrm_dev_password_change_in_prod
+      POSTGRES_DB: sukhochaya_hrms
+      TZ: UTC
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hrm -d sukhochaya_hrms"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: sukhochaya_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: sukhochaya_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: hrm_minio
+      MINIO_ROOT_PASSWORD: hrm_minio_secret_change_in_prod
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 3;
+      /usr/bin/mc alias set local http://minio:9000 hrm_minio hrm_minio_secret_change_in_prod;
+      /usr/bin/mc mb --ignore-existing local/sukhochaya-hrms-docs;
+      /usr/bin/mc anonymous set none local/sukhochaya-hrms-docs;
+      exit 0;
+      "
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:

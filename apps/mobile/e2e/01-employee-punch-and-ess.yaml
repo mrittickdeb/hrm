@@ -1,0 +1,14 @@
+appId: in.sukhochaya.hrms
+---
+- launchApp
+- assertVisible: "Employee Sign In"
+- tapOn: "+91..."
+- inputText: "+919830000004"
+- tapOn: "••••••••"
+- inputText: "Sukhochaya@2026"
+- tapOn: "Sign In"
+- assertVisible: "MY DAILY TIMECARD"
+- tapOn: "Check In Now"
+- assertVisible: "ON DUTY"
+- tapOn: "Pay"
+- assertVisible: "OFFICIAL STATUTORY PAYSLIPS"

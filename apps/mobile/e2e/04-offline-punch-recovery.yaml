@@ -1,0 +1,10 @@
+appId: in.sukhochaya.hrms
+---
+- launchApp
+- setAirplaneMode: true
+- tapOn: "Check In Now"
+- assertVisible: "saved offline"
+- setAirplaneMode: false
+- swipe:
+    direction: DOWN
+- assertNotVisible: "saved offline"

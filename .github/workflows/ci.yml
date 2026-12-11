@@ -1,0 +1,40 @@
+name: Sukhochaya HRMS CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate & Validate Prisma Schema
+        env:
+          DATABASE_URL: postgresql://hrm:hrm@localhost:5432/sukhochaya_hrms
+        run: |
+          pnpm db:generate
+          pnpm db:validate
+
+      - name: Build & Typecheck All Packages
+        run: |
+          pnpm build
+          pnpm typecheck
+
+      - name: Run All Unit & Integration Tests
+        run: pnpm test

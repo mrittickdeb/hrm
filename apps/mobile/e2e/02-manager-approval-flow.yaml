@@ -1,0 +1,13 @@
+appId: in.sukhochaya.hrms
+---
+- launchApp
+- tapOn: "+91..."
+- inputText: "+919830000003"
+- tapOn: "••••••••"
+- inputText: "Sukhochaya@2026"
+- tapOn: "Sign In"
+- assertVisible: "TEAM PULSE TODAY"
+- tapOn: "Me"
+- tapOn: "Leave Management & Holidays"
+- assertVisible: "PENDING TEAM APPROVALS"
+- tapOn: "Approve"

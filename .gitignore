@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.expo/
+.turbo/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Logs & coverage
+*.log
+coverage/
+.DS_Store
