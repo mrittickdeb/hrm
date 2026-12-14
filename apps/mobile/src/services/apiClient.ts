@@ -1,7 +1,7 @@
 import { useAuthStore } from '../stores/authStore';
 import { API_BASE_URL } from '../config/apiConfig';
 
-const REQUEST_TIMEOUT_MS = 20_000;
+const REQUEST_TIMEOUT_MS = 45_000;
 const DEVICE_ID = 'skc-mobile-device-01';
 
 export class ApiClientError extends Error {

@@ -828,7 +828,31 @@ async function main() {
   // ==========================================
   // 6. ATTENDANCE DAILY & RAW PUNCHES (CURRENT + PREV MONTH)
   // ==========================================
+  console.log('[1/6] Employees, holidays & biometric devices ready. Seeding attendance & punches...');
   const recentOffsets = [-21, -20, -19, -18, -17, -14, -13, -12, -11, -10, -7, -6, -5, -4, -3, -2, -1, 0];
+  const attendanceDailyRows: Array<{
+    employeeId: string;
+    attendanceDate: Date;
+    shiftTemplateId: string;
+    status: AttendanceStatus;
+    firstIn: Date | null;
+    lastOut: Date | null;
+    grossWorkedMinutes: number;
+    netWorkedMinutes: number;
+    lateByMinutes: number;
+    earlyExitMinutes: number;
+    overtimeMinutes: number;
+    remarks: string | null;
+  }> = [];
+  const rawPunchRows: Array<{
+    id: string;
+    employeeId: string;
+    punchTime: Date;
+    source: PunchSource;
+    deviceId: string | null;
+    externalPunchId: string | null;
+    isWithinGeofence: boolean | null;
+  }> = [];
 
   for (let empIdx = 0; empIdx < allSeeded.length; empIdx++) {
     const emp = allSeeded[empIdx]!;
@@ -888,57 +912,49 @@ async function main() {
         netMins = 0;
       }
 
-      await prisma.attendanceDaily.upsert({
-        where: { employeeId_attendanceDate: { employeeId: emp.id, attendanceDate: dt } },
-        update: {},
-        create: {
-          employeeId: emp.id,
-          attendanceDate: dt,
-          shiftTemplateId: shiftId,
-          status,
-          firstIn,
-          lastOut,
-          grossWorkedMinutes: grossMins,
-          netWorkedMinutes: netMins,
-          lateByMinutes: lateMins,
-          earlyExitMinutes: 0,
-          overtimeMinutes: otMins,
-          remarks,
-        },
+      attendanceDailyRows.push({
+        employeeId: emp.id,
+        attendanceDate: dt,
+        shiftTemplateId: shiftId,
+        status,
+        firstIn,
+        lastOut,
+        grossWorkedMinutes: grossMins,
+        netWorkedMinutes: netMins,
+        lateByMinutes: lateMins,
+        earlyExitMinutes: 0,
+        overtimeMinutes: otMins,
+        remarks,
       });
 
       if (firstIn) {
-        await prisma.attendanceRawPunch.upsert({
-          where: { id: `seed_pin_${emp.employeeCode}_${dateStr}` },
-          update: {},
-          create: {
-            id: `seed_pin_${emp.employeeCode}_${dateStr}`,
-            employeeId: emp.id,
-            punchTime: firstIn,
-            source: isFactory ? PunchSource.BIOMETRIC_DEVICE : PunchSource.MOBILE_GPS,
-            deviceId: isFactory ? devPlant.id : null,
-            externalPunchId: isFactory ? `EXT_IN_${emp.employeeCode}_${dateStr}` : null,
-            isWithinGeofence: isFactory ? null : true,
-          },
+        rawPunchRows.push({
+          id: `seed_pin_${emp.employeeCode}_${dateStr}`,
+          employeeId: emp.id,
+          punchTime: firstIn,
+          source: isFactory ? PunchSource.BIOMETRIC_DEVICE : PunchSource.MOBILE_GPS,
+          deviceId: isFactory ? devPlant.id : null,
+          externalPunchId: isFactory ? `EXT_IN_${emp.employeeCode}_${dateStr}` : null,
+          isWithinGeofence: isFactory ? null : true,
         });
       }
       if (lastOut) {
-        await prisma.attendanceRawPunch.upsert({
-          where: { id: `seed_pout_${emp.employeeCode}_${dateStr}` },
-          update: {},
-          create: {
-            id: `seed_pout_${emp.employeeCode}_${dateStr}`,
-            employeeId: emp.id,
-            punchTime: lastOut,
-            source: isFactory ? PunchSource.BIOMETRIC_DEVICE : PunchSource.MOBILE_GPS,
-            deviceId: isFactory ? devPlant.id : null,
-            externalPunchId: isFactory ? `EXT_OUT_${emp.employeeCode}_${dateStr}` : null,
-            isWithinGeofence: isFactory ? null : true,
-          },
+        rawPunchRows.push({
+          id: `seed_pout_${emp.employeeCode}_${dateStr}`,
+          employeeId: emp.id,
+          punchTime: lastOut,
+          source: isFactory ? PunchSource.BIOMETRIC_DEVICE : PunchSource.MOBILE_GPS,
+          deviceId: isFactory ? devPlant.id : null,
+          externalPunchId: isFactory ? `EXT_OUT_${emp.employeeCode}_${dateStr}` : null,
+          isWithinGeofence: isFactory ? null : true,
         });
       }
     }
   }
+
+  await prisma.attendanceDaily.createMany({ data: attendanceDailyRows, skipDuplicates: true });
+  await prisma.attendanceRawPunch.createMany({ data: rawPunchRows, skipDuplicates: true });
+  console.log('[2/6] Attendance seeded. Seeding corrections & leaves...');
 
   // ==========================================
   // 7. ATTENDANCE CORRECTIONS (ALL ROLES)
@@ -1155,6 +1171,14 @@ async function main() {
   // ==========================================
   // 9. SHIFT ROSTER (7 DAYS) & SHIFT SWAPS
   // ==========================================
+  const shiftRosterRows: Array<{
+    employeeId: string;
+    shiftTemplateId: string | null;
+    rosterDate: Date;
+    isWeeklyOff: boolean;
+    assignedById: string;
+  }> = [];
+
   for (let empIdx = 0; empIdx < allSeeded.length; empIdx++) {
     const emp = allSeeded[empIdx]!;
     const isFactory = emp.workerCategory === WorkerCategory.FACTORY_SHIFT;
@@ -1170,19 +1194,18 @@ async function main() {
       const rDate = addCalendarDays(todayIst, offset);
       const dt = parseCalendarDate(rDate);
       const isWeeklyOff = dt.getUTCDay() === 0;
-      await prisma.shiftRoster.upsert({
-        where: { employeeId_rosterDate: { employeeId: emp.id, rosterDate: dt } },
-        update: {},
-        create: {
-          employeeId: emp.id,
-          shiftTemplateId: isWeeklyOff ? null : tplId,
-          rosterDate: dt,
-          isWeeklyOff,
-          assignedById: superAdmin.userId,
-        },
+      shiftRosterRows.push({
+        employeeId: emp.id,
+        shiftTemplateId: isWeeklyOff ? null : tplId,
+        rosterDate: dt,
+        isWeeklyOff,
+        assignedById: superAdmin.userId,
       });
     }
   }
+
+  await prisma.shiftRoster.createMany({ data: shiftRosterRows, skipDuplicates: true });
+  console.log('[3/6] Shift rosters seeded. Seeding swaps & payroll runs...');
 
   const swaps = [
     {
@@ -1327,12 +1350,10 @@ async function main() {
       },
     });
 
-    for (const { emp, computed } of computedRows) {
-      const { uncoveredShortfallPaise: _skip, ...fields } = computed;
-      await prisma.payslip.upsert({
-        where: { employeeId_year_month: { employeeId: emp.id, year: spec.year, month: spec.month } },
-        update: {},
-        create: {
+    await prisma.payslip.createMany({
+      data: computedRows.map(({ emp, computed }) => {
+        const { uncoveredShortfallPaise: _skip, ...fields } = computed;
+        return {
           payrollRunId: run.id,
           employeeId: emp.id,
           year: spec.year,
@@ -1350,10 +1371,12 @@ async function main() {
             bankAccountNumber: emp.bankAccountNumber,
             bankIfsc: emp.bankIfsc,
           },
-        },
-      });
-    }
+        };
+      }),
+      skipDuplicates: true,
+    });
   }
+  console.log('[4/6] Payroll & payslips seeded. Seeding KPIs, evaluations & tasks...');
 
   // ==========================================
   // 11. KPI TEMPLATES, ASSIGNMENTS, EVALUATIONS & RECOGNITIONS
@@ -2007,34 +2030,28 @@ async function main() {
     });
   }
 
-  for (const emp of allSeeded) {
-    await prisma.notification.upsert({
-      where: { id: `seed_notif_pay_${emp.employeeCode}` },
-      update: {},
-      create: {
-        id: `seed_notif_pay_${emp.employeeCode}`,
-        userId: emp.userId,
-        type: 'PAYROLL',
-        title: `Payslip Released (${String(prev1.month).padStart(2, '0')}/${prev1.year})`,
-        body: 'Your monthly statutory payslip is ready to view and download in PDF.',
-        deepLink: '/(tabs)/payroll',
-        isRead: false,
-      },
-    });
-    await prisma.notification.upsert({
-      where: { id: `seed_notif_circ_${emp.employeeCode}` },
-      update: {},
-      create: {
-        id: `seed_notif_circ_${emp.employeeCode}`,
-        userId: emp.userId,
-        type: 'CIRCULAR',
-        title: 'Action required: Safety & Punctuality Policy 2026',
-        body: 'Please read and acknowledge the latest HR circular in your Inbox.',
-        deepLink: '/modules/inbox',
-        isRead: false,
-      },
-    });
-  }
+  console.log('[5/6] Recruitment, ESS & docs ready. Seeding notifications & audit logs...');
+  const notifRows = allSeeded.flatMap((emp) => [
+    {
+      id: `seed_notif_pay_${emp.employeeCode}`,
+      userId: emp.userId,
+      type: 'PAYROLL',
+      title: `Payslip Released (${String(prev1.month).padStart(2, '0')}/${prev1.year})`,
+      body: 'Your monthly statutory payslip is ready to view and download in PDF.',
+      deepLink: '/(tabs)/payroll',
+      isRead: false,
+    },
+    {
+      id: `seed_notif_circ_${emp.employeeCode}`,
+      userId: emp.userId,
+      type: 'CIRCULAR',
+      title: 'Action required: Safety & Punctuality Policy 2026',
+      body: 'Please read and acknowledge the latest HR circular in your Inbox.',
+      deepLink: '/modules/inbox',
+      isRead: false,
+    },
+  ]);
+  await prisma.notification.createMany({ data: notifRows, skipDuplicates: true });
 
   const auditEvents = [
     {
