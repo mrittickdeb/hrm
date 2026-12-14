@@ -5,6 +5,7 @@ import { AnnouncementCategory, Role } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { StatusBadge } from '../../src/components/StatusBadge';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 
@@ -37,6 +38,9 @@ export default function InboxScreen() {
   const [category, setCategory] = useState<AnnouncementCategory>(AnnouncementCategory.HR_CIRCULAR);
   const [requireAck, setRequireAck] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: announcements = [], refetch: refetchAnn } = useQuery({
     queryKey: ['announcements'],
@@ -49,34 +53,67 @@ export default function InboxScreen() {
       apiRequest<{ items: NotificationVm[]; unreadCount: number }>('/notifications'),
   });
 
-  const publishAnnouncement = async () => {
-    setMsg(null);
+  const publishAnnouncement = () => {
     if (title.trim().length < 3 || body.trim().length < 5) {
-      setMsg('Enter title and announcement details.');
+      showError('Missing Details', 'Enter title (min 3 chars) and details (min 5 chars).');
       return;
     }
-    await apiRequest('/announcements', {
-      method: 'POST',
-      body: { title: title.trim(), body: body.trim(), category, requireAck },
+    confirmAction({
+      title: 'Publish to Company?',
+      message: `Broadcast "${title.trim()}" (${category.replace('_', ' ')}) to all employees?`,
+      confirmLabel: 'Yes, Publish',
+      cancelLabel: 'No',
+      successTitle: 'Published',
+      onConfirm: async () => {
+        await apiRequest('/announcements', {
+          method: 'POST',
+          body: { title: title.trim(), body: body.trim(), category, requireAck },
+        });
+        setTitle('');
+        setBody('');
+        await Promise.all([refetchAnn(), refetchNotifs()]);
+        return 'Announcement published and all target employees notified.';
+      },
     });
-    setTitle('');
-    setBody('');
-    setMsg('Published and notified all target employees.');
-    await Promise.all([refetchAnn(), refetchNotifs()]);
   };
 
-  const acknowledge = async (id: string) => {
-    await apiRequest(`/announcements/${id}/acknowledge`, { method: 'POST' });
-    await refetchAnn();
+  const acknowledge = (id: string) => {
+    confirmAction({
+      title: 'Acknowledge Circular?',
+      message: 'Confirm that you have read and understood this HR circular?',
+      confirmLabel: 'Yes, Acknowledge',
+      cancelLabel: 'No',
+      successTitle: 'Acknowledged',
+      onConfirm: async () => {
+        await apiRequest(`/announcements/${id}/acknowledge`, { method: 'POST' });
+        await refetchAnn();
+        return 'Circular acknowledged.';
+      },
+    });
   };
 
-  const markAllRead = async () => {
-    await apiRequest('/notifications/read-all', { method: 'POST' });
-    await refetchNotifs();
+  const markAllRead = () => {
+    confirmAction({
+      title: 'Mark All Read?',
+      message: 'Mark all unread notifications as read?',
+      confirmLabel: 'Yes, Mark Read',
+      cancelLabel: 'No',
+      successTitle: 'All Caught Up',
+      onConfirm: async () => {
+        await apiRequest('/notifications/read-all', { method: 'POST' });
+        await refetchNotifs();
+        return 'All notifications marked as read.';
+      },
+    });
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
       {isHr ? (
         <LedgerCard style={styles.card}>
           <Text style={Typography.h2}>Publish Announcement / Circular</Text>
@@ -119,9 +156,17 @@ export default function InboxScreen() {
               {requireAck ? '✓ Require Read Acknowledgement' : 'Optional Read Receipt'}
             </Text>
           </Pressable>
-          {msg ? <Text style={Typography.caption}>{msg}</Text> : null}
-          <Pressable onPress={() => void publishAnnouncement()} style={styles.ackBtn}>
-            <Text style={styles.ackText}>Publish to Company</Text>
+          {msg ? (
+            <Text style={[Typography.caption, { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' }]}>
+              {msg}
+            </Text>
+          ) : null}
+          <Pressable
+            disabled={busy}
+            onPress={publishAnnouncement}
+            style={[styles.ackBtn, busy && { opacity: 0.6 }]}
+          >
+            <Text style={styles.ackText}>{busy ? 'Publishing...' : 'Publish to Company'}</Text>
           </Pressable>
         </LedgerCard>
       ) : null}
@@ -146,7 +191,7 @@ export default function InboxScreen() {
             <Text style={Typography.h3}>{a.title}</Text>
             <Text style={Typography.body}>{a.body}</Text>
             {a.requireAck && !a.hasAcknowledged ? (
-              <Pressable onPress={() => void acknowledge(a.id)} style={styles.ackBtn}>
+              <Pressable onPress={() => acknowledge(a.id)} style={styles.ackBtn}>
                 <Text style={styles.ackText}>Mark as Read & Acknowledge</Text>
               </Pressable>
             ) : null}
@@ -159,7 +204,7 @@ export default function InboxScreen() {
           NOTIFICATIONS ({inbox?.unreadCount ?? 0} UNREAD)
         </Text>
         {(inbox?.unreadCount ?? 0) > 0 ? (
-          <Pressable onPress={() => void markAllRead()}>
+          <Pressable onPress={markAllRead}>
             <Text style={[Typography.caption, { color: Colors.brandPrimary, fontWeight: '700' }]}>
               Mark all read
             </Text>
@@ -178,12 +223,14 @@ export default function InboxScreen() {
         </LedgerCard>
       ))}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.sm },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.sm },
   card: { gap: 6 },
   input: {
     borderWidth: 1,

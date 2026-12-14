@@ -325,7 +325,7 @@ export class PrismaLeaveStore implements LeaveStore {
           attachmentKey: input.attachmentKey ?? null,
         },
       });
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return this.mapRequest(created);
   }
@@ -374,7 +374,7 @@ export class PrismaLeaveStore implements LeaveStore {
           reviewedAt: new Date(),
         },
       });
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return this.mapRequest(updated);
   }
@@ -412,7 +412,7 @@ export class PrismaLeaveStore implements LeaveStore {
         where: { id: params.requestId },
         data: { status: 'CANCELLED', cancelledAt: new Date() },
       });
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return this.mapRequest(updated);
   }

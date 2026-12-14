@@ -31,6 +31,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: Radii.badge,
     alignSelf: 'flex-start',
+    flexShrink: 0,
   },
   text: {
     fontSize: 11,

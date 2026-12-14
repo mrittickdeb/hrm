@@ -56,8 +56,18 @@ export function registerPerformanceRoutes(
         throw badRequest('Invalid KPI assignment payload', { issues: parsed.error.flatten() });
       }
       assertCanAccessEmployee(request.accessScope, parsed.data.employeeId);
-
-      const created = await performanceStore.replaceMonthlyKpis(parsed.data);
+      if (
+        parsed.data.employeeId === request.authUser!.employeeId &&
+        (request.authUser!.role === Role.MANAGER || request.authUser!.role === Role.HR_ADMIN)
+      ) {
+        throw forbidden('You cannot assign KPIs to yourself');
+      }
+      const created = await performanceStore.replaceMonthlyKpis({
+        employeeId: parsed.data.employeeId,
+        cycleYear: parsed.data.cycleYear,
+        cycleMonth: parsed.data.cycleMonth,
+        kpis: parsed.data.kpis,
+      });
       return reply.code(201).send({ success: true, data: created, requestId: request.requestId });
     },
   );
@@ -181,6 +191,12 @@ export function registerPerformanceRoutes(
         throw badRequest('Invalid recognition payload', { issues: parsed.error.flatten() });
       }
       assertCanAccessEmployee(request.accessScope, parsed.data.employeeId);
+      if (
+        parsed.data.employeeId === request.authUser!.employeeId &&
+        (request.authUser!.role === Role.MANAGER || request.authUser!.role === Role.HR_ADMIN)
+      ) {
+        throw forbidden('You cannot award recognition badges to yourself');
+      }
       const created = await performanceStore.createRecognition({
         ...parsed.data,
         awardedById: request.authUser!.userId,

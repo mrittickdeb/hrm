@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { Role, formatInr } from '@sukhochaya/shared';
+import { Role, formatInr, rupeesToPaise } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../../src/theme/tokens';
 import { LedgerCard } from '../../../src/components/LedgerCard';
 import { StatusBadge } from '../../../src/components/StatusBadge';
+import { ActionFeedbackModal, useActionFeedback } from '../../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../../src/services/apiClient';
 import { useAuthStore } from '../../../src/stores/authStore';
 import { pickAndUploadEmployeeDocument } from '../../../src/utils/fileActions';
@@ -17,6 +18,7 @@ interface EmployeeDetailVm {
   lastName: string;
   phone: string;
   email: string | null;
+  role?: Role;
   workerCategory: string;
   employmentStatus: string;
   joiningDate: string;
@@ -26,6 +28,7 @@ interface EmployeeDetailVm {
   bankAccountNumber: string | null;
   bankIfsc: string | null;
   biometricUserId: string | null;
+  allowMobilePunch?: boolean;
 }
 
 interface DocVm {
@@ -46,13 +49,16 @@ interface SalStructVm {
 export default function EmployeeProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const user = useAuthStore((s) => s.user);
-  const isHr = user?.role === Role.HR_ADMIN || user?.role === Role.SUPER_ADMIN;
+  const viewingAsRole = useAuthStore((s) => s.viewingAsRole) ?? user?.role ?? Role.EMPLOYEE;
+  const isHr = viewingAsRole === Role.HR_ADMIN || viewingAsRole === Role.SUPER_ADMIN;
   const [docType, setDocType] = useState<
     'PAN' | 'AADHAAR' | 'OFFER_LETTER' | 'BANK_PASSBOOK'
   >('PAN');
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [newCtcRupees, setNewCtcRupees] = useState('');
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
-  const { data: emp } = useQuery({
+  const { data: emp, refetch: refetchEmp } = useQuery({
     queryKey: ['employee-detail', id],
     enabled: Boolean(id),
     queryFn: () => apiRequest<EmployeeDetailVm>(`/employees/${id}`),
@@ -64,15 +70,88 @@ export default function EmployeeProfileScreen() {
     queryFn: () => apiRequest<DocVm[]>(`/employees/${id}/documents`),
   });
 
-  const { data: salaries = [] } = useQuery({
+  const { data: salaries = [], refetch: refetchSalaries } = useQuery({
     queryKey: ['employee-salaries', id],
     enabled: Boolean(id) && (isHr || user?.employeeId === id),
     queryFn: () => apiRequest<SalStructVm[]>(`/payroll/salary-structure/${id}`),
   });
 
-  const verifyDoc = async (docId: string) => {
-    await apiRequest(`/employees/${id}/documents/${docId}/verify`, { method: 'PATCH' });
-    await refetchDocs();
+  const canManageTarget =
+    isHr && !(viewingAsRole === Role.HR_ADMIN && emp?.role === Role.SUPER_ADMIN);
+  const canEditSalary =
+    canManageTarget && !(viewingAsRole === Role.HR_ADMIN && id === user?.employeeId);
+
+  const toggleMobilePunch = () => {
+    if (!emp || !id) return;
+    const nextVal = !(emp.allowMobilePunch ?? true);
+    confirmAction({
+      title: `${nextVal ? 'Enable' : 'Disable'} Mobile GPS Punch?`,
+      message: `${nextVal ? 'Allow' : 'Disable'} mobile GPS check-in/out for ${emp.firstName}?`,
+      confirmLabel: 'Yes, Update',
+      cancelLabel: 'No',
+      successTitle: 'Punch Access Updated',
+      onConfirm: async () => {
+        await apiRequest(`/employees/${id}`, {
+          method: 'PATCH',
+          body: { allowMobilePunch: nextVal },
+        });
+        await refetchEmp();
+        return `Mobile GPS punch ${nextVal ? 'enabled' : 'disabled'} for ${emp.employeeCode}.`;
+      },
+    });
+  };
+
+  const updateSalary = () => {
+    if (!emp || !id) return;
+    const monthlyCtc = Number(newCtcRupees);
+    if (!Number.isFinite(monthlyCtc) || monthlyCtc < 5000) {
+      showError('Invalid CTC', 'Enter a valid monthly gross CTC in INR (at least 5000).');
+      return;
+    }
+    confirmAction({
+      title: 'Update Salary Structure?',
+      message: `Set new monthly CTC of ₹${monthlyCtc} for ${emp.firstName} ${emp.lastName}?`,
+      confirmLabel: 'Yes, Save Salary',
+      cancelLabel: 'No',
+      successTitle: 'Salary Updated',
+      onConfirm: async () => {
+        const ctcPaise = rupeesToPaise(monthlyCtc);
+        const basicPaise = Math.round(ctcPaise * 0.5);
+        const hraPaise = Math.round(ctcPaise * 0.25);
+        const conveyancePaise = rupeesToPaise(1600);
+        const specialAllowancePaise = Math.max(0, ctcPaise - basicPaise - hraPaise - conveyancePaise);
+        await apiRequest('/payroll/salary-structure', {
+          method: 'POST',
+          body: {
+            employeeId: id,
+            effectiveFrom: new Date().toISOString().slice(0, 10),
+            monthlyCtcPaise: ctcPaise,
+            basicPaise,
+            hraPaise,
+            conveyancePaise,
+            specialAllowancePaise,
+          },
+        });
+        setNewCtcRupees('');
+        await refetchSalaries();
+        return `Updated monthly CTC for ${emp.employeeCode} to ₹${monthlyCtc}.`;
+      },
+    });
+  };
+
+  const verifyDoc = (doc: DocVm) => {
+    confirmAction({
+      title: 'Verify KYC Document?',
+      message: `Mark ${doc.docType} (${doc.fileName}) as verified?`,
+      confirmLabel: 'Yes, Verify',
+      cancelLabel: 'No',
+      successTitle: 'Document Verified',
+      onConfirm: async () => {
+        await apiRequest(`/employees/${id}/documents/${doc.id}/verify`, { method: 'PATCH' });
+        await refetchDocs();
+        return `${doc.docType} verified successfully.`;
+      },
+    });
   };
 
   const handleUploadDoc = async () => {
@@ -100,6 +179,7 @@ export default function EmployeeProfileScreen() {
   }
 
   return (
+    <>
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <LedgerCard style={styles.card}>
         <View style={styles.row}>
@@ -142,6 +222,37 @@ export default function EmployeeProfileScreen() {
         </LedgerCard>
       ) : null}
 
+      {canManageTarget ? (
+        <LedgerCard style={styles.card}>
+          <Text style={Typography.micro}>HR ACCESS CONTROLS</Text>
+          <View style={styles.row}>
+            <Text style={Typography.body}>
+              Mobile GPS Punch: {emp.allowMobilePunch === false ? 'Disabled' : 'Enabled'}
+            </Text>
+            <Pressable onPress={toggleMobilePunch} style={styles.chip}>
+              <Text style={styles.chipText}>
+                {emp.allowMobilePunch === false ? 'Enable' : 'Disable'}
+              </Text>
+            </Pressable>
+          </View>
+          {canEditSalary ? (
+            <View style={{ gap: 8, marginTop: 4 }}>
+              <TextInput
+                value={newCtcRupees}
+                onChangeText={setNewCtcRupees}
+                placeholder="New Monthly Gross CTC (INR)..."
+                keyboardType="numeric"
+                placeholderTextColor={Colors.inkMuted}
+                style={styles.input}
+              />
+              <Pressable onPress={updateSalary} style={styles.verifyBtn}>
+                <Text style={styles.verifyText}>Update Salary Structure</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </LedgerCard>
+      ) : null}
+
       <Text style={Typography.micro}>DOCUMENT REPOSITORY</Text>
       {isHr ? (
         <LedgerCard style={styles.card}>
@@ -181,7 +292,7 @@ export default function EmployeeProfileScreen() {
               />
             </View>
             {isHr && !d.isVerified ? (
-              <Pressable onPress={() => void verifyDoc(d.id)} style={styles.verifyBtn}>
+              <Pressable onPress={() => verifyDoc(d)} style={styles.verifyBtn}>
                 <Text style={styles.verifyText}>Verify KYC Document</Text>
               </Pressable>
             ) : null}
@@ -189,14 +300,16 @@ export default function EmployeeProfileScreen() {
         ))
       )}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.md },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
   card: { gap: 6 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: Spacing.sm },
   verifyBtn: {
     marginTop: 4,
     backgroundColor: Colors.brandPrimary,
@@ -216,4 +329,14 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: Colors.brandPrimary, borderColor: Colors.brandPrimary },
   chipText: { fontSize: 11, fontWeight: '700', color: Colors.inkPrimary },
   chipTextActive: { color: Colors.inkInverse },
+  input: {
+    borderWidth: 1,
+    borderColor: Colors.borderStrong,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: Colors.inkPrimary,
+    backgroundColor: Colors.surface,
+  },
 });

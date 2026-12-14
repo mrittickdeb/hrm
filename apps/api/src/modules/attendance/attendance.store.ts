@@ -67,6 +67,7 @@ export interface AttendanceStore {
     startDate: string;
     endDate: string;
   }): Promise<StoredDailyAttendance[]>;
+  clearApprovedLeaveDays(employeeId: string, dates: string[], leaveCode: string): Promise<void>;
   isMonthLockedForPayroll(year: number, month: number): Promise<boolean>;
   lockMonthForPayroll(year: number, month: number): Promise<void>;
   createCorrection(input: {
@@ -304,6 +305,21 @@ export class PrismaAttendanceStore implements AttendanceStore {
     }));
   }
 
+  async clearApprovedLeaveDays(employeeId: string, dates: string[], leaveCode: string): Promise<void> {
+    if (dates.length === 0) return;
+    await this.prisma.attendanceDaily.deleteMany({
+      where: {
+        employeeId,
+        attendanceDate: { in: dates.map((d) => parseCalendarDate(d)) },
+        isRegularized: true,
+        isLockedForPayroll: false,
+        firstIn: null,
+        lastOut: null,
+        remarks: `Approved ${leaveCode} leave`,
+      },
+    });
+  }
+
   async isMonthLockedForPayroll(year: number, month: number): Promise<boolean> {
     const run = await this.prisma.payrollRun.findUnique({ where: { year_month: { year, month } } });
     return run?.status === 'LOCKED' || run?.status === 'PAID';
@@ -466,6 +482,24 @@ export class InMemoryAttendanceStore implements AttendanceStore {
       out.push({ ...d });
     }
     return out.sort((a, b) => a.attendanceDate.localeCompare(b.attendanceDate));
+  }
+
+  async clearApprovedLeaveDays(employeeId: string, dates: string[], leaveCode: string): Promise<void> {
+    const remark = `Approved ${leaveCode} leave`;
+    for (const d of dates) {
+      const key = `${employeeId}:${d}`;
+      const row = this.dailies.get(key);
+      if (
+        row &&
+        row.isRegularized &&
+        !row.isLockedForPayroll &&
+        !row.firstIn &&
+        !row.lastOut &&
+        row.remarks === remark
+      ) {
+        this.dailies.delete(key);
+      }
+    }
   }
 
   async isMonthLockedForPayroll(year: number, month: number): Promise<boolean> {

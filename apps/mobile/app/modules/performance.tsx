@@ -6,6 +6,7 @@ import { Role } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { StatusBadge } from '../../src/components/StatusBadge';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 
@@ -56,6 +57,9 @@ export default function PerformanceScreen() {
   const [badgeTitle, setBadgeTitle] = useState('Zero-Late Champion');
   const [selfInputs, setSelfInputs] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: kpis = [], refetch: refetchKpis } = useQuery({
     queryKey: ['perf-kpis'],
@@ -80,63 +84,115 @@ export default function PerformanceScreen() {
 
   const selectedEmp = evalEmpId || team.find((e) => e.id !== user?.employeeId)?.id || '';
 
-  const saveSelfUpdate = async (kpi: KpiVm) => {
+  const saveSelfUpdate = (kpi: KpiVm) => {
     const val = Number(selfInputs[kpi.id] ?? kpi.targetValue);
-    await apiRequest(`/performance/kpis/${kpi.id}/self-update`, {
-      method: 'PATCH',
-      body: { achievedValue: val, selfScore: 4.5 },
+    confirmAction({
+      title: 'Update KPI Progress?',
+      message: `Save achieved value (${val}) for "${kpi.title}"?`,
+      confirmLabel: 'Yes, Update',
+      cancelLabel: 'No',
+      successTitle: 'KPI Updated',
+      onConfirm: async () => {
+        await apiRequest(`/performance/kpis/${kpi.id}/self-update`, {
+          method: 'PATCH',
+          body: { achievedValue: val, selfScore: 4.5 },
+        });
+        await refetchKpis();
+        return `Saved progress for "${kpi.title}".`;
+      },
     });
-    setMsg(`Updated KPI "${kpi.title}"`);
-    await refetchKpis();
   };
 
-  const submitEvaluation = async () => {
-    setMsg(null);
+  const submitEvaluation = () => {
     if (!selectedEmp || feedback.trim().length < 5) {
-      setMsg('Select an employee and enter feedback (min 5 chars).');
+      showError('Missing Details', 'Select an employee and enter feedback (min 5 characters).');
       return;
     }
-    await apiRequest('/performance/evaluations', {
-      method: 'POST',
-      body: {
-        employeeId: selectedEmp,
-        cycleYear: now.getUTCFullYear(),
-        cycleMonth: now.getUTCMonth() + 1,
-        overallRating: Math.min(5, Math.max(1, Number(rating) || 4)),
-        feedback: feedback.trim(),
+    const clampedRating = Math.min(5, Math.max(1, Number(rating) || 4));
+    confirmAction({
+      title: 'Submit Monthly Rating?',
+      message: `Submit ${clampedRating.toFixed(1)}/5 evaluation rating?`,
+      confirmLabel: 'Yes, Submit',
+      cancelLabel: 'No',
+      successTitle: 'Evaluation Submitted',
+      onConfirm: async () => {
+        await apiRequest('/performance/evaluations', {
+          method: 'POST',
+          body: {
+            employeeId: selectedEmp,
+            cycleYear: now.getUTCFullYear(),
+            cycleMonth: now.getUTCMonth() + 1,
+            overallRating: clampedRating,
+            feedback: feedback.trim(),
+          },
+        });
+        setFeedback('');
+        await refetchEvals();
+        return 'Monthly performance evaluation submitted.';
       },
     });
-    setFeedback('');
-    setMsg('Monthly evaluation submitted.');
-    await refetchEvals();
   };
 
-  const awardRecognition = async () => {
-    if (!selectedEmp || badgeTitle.trim().length < 3) return;
-    await apiRequest('/performance/recognitions', {
-      method: 'POST',
-      body: {
-        employeeId: selectedEmp,
-        badgeTitle: badgeTitle.trim(),
-        note: feedback.trim() || 'Recognized for consistent excellence.',
-        month: now.getUTCMonth() + 1,
-        year: now.getUTCFullYear(),
+  const awardRecognition = () => {
+    if (!selectedEmp || badgeTitle.trim().length < 3) {
+      showError('Missing Details', 'Select an employee and badge title.');
+      return;
+    }
+    confirmAction({
+      title: 'Award Recognition Badge?',
+      message: `Award "${badgeTitle.trim()}" to the selected employee?`,
+      confirmLabel: 'Yes, Award',
+      cancelLabel: 'No',
+      successTitle: 'Badge Awarded',
+      onConfirm: async () => {
+        await apiRequest('/performance/recognitions', {
+          method: 'POST',
+          body: {
+            employeeId: selectedEmp,
+            badgeTitle: badgeTitle.trim(),
+            note: feedback.trim() || 'Recognized for consistent excellence.',
+            month: now.getUTCMonth() + 1,
+            year: now.getUTCFullYear(),
+          },
+        });
+        await refetchRec();
+        return 'Recognition badge awarded successfully!';
       },
     });
-    setMsg('Recognition badge awarded!');
-    await refetchRec();
   };
 
-  const acknowledge = async (id: string) => {
-    await apiRequest(`/performance/evaluations/${id}/acknowledge`, { method: 'POST' });
-    await refetchEvals();
+  const acknowledge = (id: string) => {
+    confirmAction({
+      title: 'Acknowledge Review?',
+      message: 'Confirm that you have read your performance evaluation?',
+      confirmLabel: 'Yes, Acknowledge',
+      cancelLabel: 'No',
+      successTitle: 'Acknowledged',
+      onConfirm: async () => {
+        await apiRequest(`/performance/evaluations/${id}/acknowledge`, { method: 'POST' });
+        await refetchEvals();
+        return 'Performance review acknowledged.';
+      },
+    });
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
       {msg ? (
-        <LedgerCard style={{ backgroundColor: Colors.presentBg }}>
-          <Text style={[Typography.caption, { color: Colors.presentInk }]}>{msg}</Text>
+        <LedgerCard style={{ backgroundColor: isErr ? Colors.absentBg : Colors.presentBg }}>
+          <Text
+            style={[
+              Typography.caption,
+              { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' },
+            ]}
+          >
+            {msg}
+          </Text>
         </LedgerCard>
       ) : null}
 
@@ -173,13 +229,13 @@ export default function PerformanceScreen() {
             style={styles.input}
           />
           <View style={styles.row}>
-            <Pressable onPress={() => void submitEvaluation()} style={[styles.ackBtn, { flex: 1 }]}>
+            <Pressable onPress={submitEvaluation} style={[styles.ackBtn, { flex: 1 }]}>
               <Text style={styles.ackText}>Submit Rating</Text>
             </Pressable>
             <Pressable
               onPress={() => {
                 setBadgeTitle('Star Performer');
-                void awardRecognition();
+                awardRecognition();
               }}
               style={[styles.secBtn, { flex: 1 }]}
             >
@@ -214,7 +270,7 @@ export default function PerformanceScreen() {
                   style={[styles.input, { flex: 1 }]}
                 />
                 <Pressable
-                  onPress={() => void saveSelfUpdate(k)}
+                  onPress={() => saveSelfUpdate(k)}
                   style={[styles.ackBtn, { paddingHorizontal: 14, marginTop: 0 }]}
                 >
                   <Text style={styles.ackText}>Update</Text>
@@ -239,7 +295,7 @@ export default function PerformanceScreen() {
           </View>
           <Text style={Typography.body}>{ev.feedback}</Text>
           {ev.status === 'SUBMITTED' && ev.employeeId === user?.employeeId ? (
-            <Pressable onPress={() => void acknowledge(ev.id)} style={styles.ackBtn}>
+            <Pressable onPress={() => acknowledge(ev.id)} style={styles.ackBtn}>
               <Text style={styles.ackText}>Acknowledge Review</Text>
             </Pressable>
           ) : null}
@@ -257,12 +313,14 @@ export default function PerformanceScreen() {
         </LedgerCard>
       ))}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.sm },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.sm },
   card: { gap: 6 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },

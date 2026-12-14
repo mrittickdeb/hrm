@@ -22,9 +22,10 @@ interface EmployeeListItem {
 export default function PeopleScreen() {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
-  const isHr = user?.role === Role.HR_ADMIN || user?.role === Role.SUPER_ADMIN;
+  const viewingAsRole = useAuthStore((s) => s.viewingAsRole) ?? user?.role ?? Role.EMPLOYEE;
+  const isHr = viewingAsRole === Role.HR_ADMIN || viewingAsRole === Role.SUPER_ADMIN;
   const [search, setSearch] = useState('');
-  const { data = [] } = useQuery({
+  const { data = [], refetch, isRefetching } = useQuery({
     queryKey: ['employees', search],
     queryFn: () =>
       apiRequest<EmployeeListItem[]>(
@@ -54,6 +55,9 @@ export default function PeopleScreen() {
 
       <FlashList
         data={data}
+        keyboardDismissMode="on-drag"
+        refreshing={isRefetching}
+        onRefresh={() => void refetch()}
         contentContainerStyle={styles.list}
         ListEmptyComponent={
           <LedgerCard>
@@ -64,7 +68,7 @@ export default function PeopleScreen() {
           <Pressable onPress={() => router.push(`/modules/employee/${item.id}`)}>
             <LedgerCard style={styles.card}>
               <View style={styles.row}>
-                <View>
+                <View style={{ flex: 1 }}>
                   <Text style={Typography.h3}>
                     {item.firstName} {item.lastName}
                   </Text>
@@ -95,7 +99,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.inkPrimary,
   },
-  list: { padding: Spacing.lg, paddingTop: Spacing.sm },
+  list: { padding: Spacing.lg, paddingTop: Spacing.sm, paddingBottom: Spacing.xxl },
   card: { marginBottom: Spacing.sm },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   addBtn: {

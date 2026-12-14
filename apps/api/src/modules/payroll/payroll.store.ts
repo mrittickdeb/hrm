@@ -123,7 +123,7 @@ export class PrismaPayrollStore implements PayrollStore {
           createdById: input.createdById,
         },
       });
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return {
       ...input,
@@ -259,7 +259,7 @@ export class PrismaPayrollStore implements PayrollStore {
         ),
       );
       return { run, createdSlips };
-    });
+    }, { maxWait: 10_000, timeout: 25_000 });
 
     return {
       run: this.mapRun(res.run),

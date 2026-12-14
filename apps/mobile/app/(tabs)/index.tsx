@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import * as Location from 'expo-location';
 import { useQuery } from '@tanstack/react-query';
+import { CalendarPlus, CheckSquare, FileText, LifeBuoy } from 'lucide-react-native';
 import { Role, formatInr } from '@sukhochaya/shared';
-import { Colors, Spacing, Typography } from '../../src/theme/tokens';
+import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { LedgerKpiStrip } from '../../src/components/LedgerKpiStrip';
 import { TimecardPunchPad } from '../../src/components/TimecardPunchPad';
 import { StatusBadge } from '../../src/components/StatusBadge';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 import { flushOfflinePunchQueue, useOfflinePunchStore } from '../../src/stores/offlineQueue';
@@ -21,11 +24,13 @@ function generateClientUuid(): string {
 }
 
 export default function HomeDashboardScreen() {
+  const router = useRouter();
   const user = useAuthStore((s) => s.user);
   const viewingAsRole = useAuthStore((s) => s.viewingAsRole) ?? user?.role ?? Role.EMPLOYEE;
   const queuedCount = useOfflinePunchStore((s) => s.queuedPunches.length);
   const enqueuePunch = useOfflinePunchStore((s) => s.enqueuePunch);
   const [punchBusy, setPunchBusy] = useState(false);
+  const { confirmAction, modalProps } = useActionFeedback();
 
   const isHr = viewingAsRole === Role.HR_ADMIN || viewingAsRole === Role.SUPER_ADMIN;
   const isMgr = viewingAsRole === Role.MANAGER;
@@ -72,7 +77,7 @@ export default function HomeDashboardScreen() {
       }>('/dashboard/manager'),
   });
 
-  const handlePunch = async () => {
+  const executePunch = async () => {
     setPunchBusy(true);
     const offlineId = generateClientUuid();
     let latitude = 22.5726;
@@ -117,8 +122,12 @@ export default function HomeDashboardScreen() {
         return res.results;
       });
       await refetch();
+      return isCheckedIn
+        ? 'Check-out recorded successfully.'
+        : 'Check-in recorded successfully.';
     } catch {
       enqueuePunch(payload);
+      return 'Offline — punch queued safely and will sync once connected.';
     } finally {
       setPunchBusy(false);
     }
@@ -126,15 +135,42 @@ export default function HomeDashboardScreen() {
 
   const isCheckedIn = Boolean(empDash?.todayAttendance?.firstIn && !empDash?.todayAttendance?.lastOut);
 
+  const handlePunch = async () => {
+    confirmAction({
+      title: isCheckedIn ? 'Confirm Check Out?' : 'Confirm Check In?',
+      message: isCheckedIn
+        ? 'Record your check-out attendance punch now?'
+        : 'Record your check-in attendance punch with current location?',
+      confirmLabel: isCheckedIn ? 'Yes, Check Out' : 'Yes, Check In',
+      cancelLabel: 'No',
+      successTitle: isCheckedIn ? 'Checked Out' : 'Checked In',
+      onConfirm: executePunch,
+    });
+  };
+
   return (
-    <ScrollView
+    <>
+      <ScrollView
       style={styles.screen}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
+      showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={isRefetching}
+          onRefresh={() => void refetch()}
+          tintColor={Colors.brandPrimary}
+          colors={[Colors.brandPrimary]}
+        />
+      }
     >
       {isHr && hrDash ? (
         <View style={styles.section}>
-          <Text style={Typography.micro}>ORG ATTENDANCE COCKPIT</Text>
+          <View style={styles.sectionHeader}>
+            <Text style={Typography.micro}>ORG ATTENDANCE COCKPIT</Text>
+            <Pressable onPress={() => router.push('/modules/biometric-monitor')}>
+              <Text style={styles.linkText}>Live In/Out →</Text>
+            </Pressable>
+          </View>
           <LedgerKpiStrip
             items={[
               { key: 'total', label: 'TOTAL', value: hrDash.totalEmployees },
@@ -144,7 +180,7 @@ export default function HomeDashboardScreen() {
             ]}
           />
           <LedgerCard style={styles.alertRow}>
-            <Text style={Typography.body}>Pending Corrections & Leave Requests</Text>
+            <Text style={[Typography.body, { flex: 1 }]}>Pending Corrections & Leave Requests</Text>
             <StatusBadge
               label={`${hrDash.pendingCorrections + (hrDash.pendingLeaves ?? 0)} OPEN`}
               tone="late"
@@ -152,7 +188,7 @@ export default function HomeDashboardScreen() {
           </LedgerCard>
           {hrDash.performanceOverview?.averageRating ? (
             <LedgerCard style={styles.alertRow}>
-              <Text style={Typography.body}>Org Performance Avg Rating</Text>
+              <Text style={[Typography.body, { flex: 1 }]}>Org Performance Avg Rating</Text>
               <StatusBadge
                 label={`★ ${hrDash.performanceOverview.averageRating.toFixed(1)}`}
                 tone="present"
@@ -170,7 +206,12 @@ export default function HomeDashboardScreen() {
 
       {isMgr && mgrDash ? (
         <View style={styles.section}>
-          <Text style={Typography.micro}>TEAM PULSE TODAY</Text>
+          <View style={styles.sectionHeader}>
+            <Text style={Typography.micro}>TEAM PULSE TODAY</Text>
+            <Pressable onPress={() => router.push('/modules/biometric-monitor')}>
+              <Text style={styles.linkText}>Live In/Out →</Text>
+            </Pressable>
+          </View>
           <LedgerKpiStrip
             items={[
               { key: 'team', label: 'TEAM', value: mgrDash.teamSize },
@@ -192,15 +233,60 @@ export default function HomeDashboardScreen() {
           offlinePendingCount={queuedCount}
           lastPunchLabel={
             empDash?.todayAttendance?.firstIn
-              ? `First In: ${new Date(empDash.todayAttendance.firstIn).toLocaleTimeString('en-IN', {
+              ? `In: ${new Date(empDash.todayAttendance.firstIn).toLocaleTimeString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
                   hour: '2-digit',
                   minute: '2-digit',
-                })}`
+                  hour12: true,
+                })} · Out: ${
+                  empDash.todayAttendance.lastOut
+                    ? new Date(empDash.todayAttendance.lastOut).toLocaleTimeString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })
+                    : 'Active'
+                }`
               : undefined
           }
           isBusy={punchBusy}
           onPunchPress={handlePunch}
         />
+      </View>
+
+      <View style={styles.section}>
+        <Text style={Typography.micro}>QUICK ACTIONS</Text>
+        <View style={styles.quickGrid}>
+          <Pressable
+            onPress={() => router.push('/modules/leave')}
+            style={({ pressed }) => [styles.quickTile, pressed && styles.quickPressed]}
+          >
+            <CalendarPlus size={18} color={Colors.brandPrimary} />
+            <Text style={styles.quickLabel}>Apply Leave</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/(tabs)/payroll')}
+            style={({ pressed }) => [styles.quickTile, pressed && styles.quickPressed]}
+          >
+            <FileText size={18} color={Colors.brandPrimary} />
+            <Text style={styles.quickLabel}>Payslips</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/modules/tasks')}
+            style={({ pressed }) => [styles.quickTile, pressed && styles.quickPressed]}
+          >
+            <CheckSquare size={18} color={Colors.brandPrimary} />
+            <Text style={styles.quickLabel}>My Tasks</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/modules/ess')}
+            style={({ pressed }) => [styles.quickTile, pressed && styles.quickPressed]}
+          >
+            <LifeBuoy size={18} color={Colors.brandPrimary} />
+            <Text style={styles.quickLabel}>HR Helpdesk</Text>
+          </Pressable>
+        </View>
       </View>
 
       <View style={styles.section}>
@@ -218,16 +304,46 @@ export default function HomeDashboardScreen() {
         />
       </View>
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.xl },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.xl },
   section: { gap: Spacing.sm },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  linkText: { fontSize: 12, fontWeight: '700', color: Colors.brandPrimary },
   alertRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  quickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+  },
+  quickTile: {
+    width: '48.5%',
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    paddingVertical: 14,
+    paddingHorizontal: Spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  quickPressed: {
+    backgroundColor: Colors.surfaceSubtle,
+  },
+  quickLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
   },
 });

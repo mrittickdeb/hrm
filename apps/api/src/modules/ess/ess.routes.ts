@@ -34,8 +34,20 @@ export function registerEssRoutes(
       ? undefined
       : [request.authUser!.employeeId ?? ''];
 
-    const list = await essStore.list({ allowedEmployeeIds, status: q.status });
-    return reply.send({ success: true, data: list, requestId: request.requestId });
+    const [list, employees] = await Promise.all([
+      essStore.list({ allowedEmployeeIds, status: q.status }),
+      employeeStore.list({ allowedEmployeeIds }),
+    ]);
+    const empById = new Map(employees.map((e) => [e.id, e]));
+    const enriched = list.map((item) => {
+      const emp = empById.get(item.employeeId);
+      return {
+        ...item,
+        employeeName: emp ? `${emp.firstName} ${emp.lastName}` : undefined,
+        employeeCode: emp?.employeeCode,
+      };
+    });
+    return reply.send({ success: true, data: enriched, requestId: request.requestId });
   });
 
   app.post('/ess/requests', { preHandler: [authenticate] }, async (request, reply) => {
@@ -69,6 +81,12 @@ export function registerEssRoutes(
 
       const existing = await essStore.findById(id);
       if (!existing) throw notFound('ESS request not found');
+      if (
+        existing.employeeId === request.authUser!.employeeId &&
+        request.authUser!.role === Role.HR_ADMIN
+      ) {
+        throw forbidden('HR Admin cannot resolve their own HR helpdesk request');
+      }
       if (
         existing.status === EssRequestStatus.RESOLVED ||
         existing.status === EssRequestStatus.REJECTED

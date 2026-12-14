@@ -252,7 +252,7 @@ export class PrismaRecruitmentStore implements RecruitmentStore {
       });
 
       return { updatedCand, emp };
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return {
       candidate: this.mapCand(result.updatedCand),

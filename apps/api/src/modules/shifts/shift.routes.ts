@@ -147,6 +147,13 @@ export function registerShiftRoutes(
       if (!existing) throw notFound('Shift swap request not found');
       assertCanAccessEmployee(request.accessScope, existing.requesterId);
 
+      if (
+        existing.requesterId === request.authUser!.employeeId &&
+        (request.authUser!.role === Role.MANAGER || request.authUser!.role === Role.HR_ADMIN)
+      ) {
+        throw forbidden('You cannot review your own shift swap request');
+      }
+
       if (existing.status !== ApprovalStatus.PENDING) {
         throw conflict('Shift swap request already reviewed');
       }

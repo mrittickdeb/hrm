@@ -1,19 +1,27 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useQuery } from '@tanstack/react-query';
-import { AttendanceStatus, Role } from '@sukhochaya/shared';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AttendanceStatus, Role, toIstDateString } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
+import { StatusBadge } from '../../src/components/StatusBadge';
 import { ApprovalActionCard } from '../../src/components/ApprovalActionCard';
+import { DatePickerField } from '../../src/components/DatePickerField';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 
 interface CorrectionVm {
   id: string;
   employeeId: string;
+  employeeName?: string | null;
+  employeeCode?: string | null;
   attendanceDate: string;
+  requestedIn?: string | null;
+  requestedOut?: string | null;
   reason: string;
   status: string;
+  rejectionReason?: string | null;
 }
 
 interface EmployeeLite {
@@ -24,12 +32,14 @@ interface EmployeeLite {
 }
 
 export default function AttendanceActionsScreen() {
+  const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const viewingAsRole = useAuthStore((s) => s.viewingAsRole) ?? user?.role ?? Role.EMPLOYEE;
   const isApprover = viewingAsRole !== Role.EMPLOYEE;
   const isHr = viewingAsRole === Role.HR_ADMIN || viewingAsRole === Role.SUPER_ADMIN;
 
-  const [dateStr, setDateStr] = useState(new Date().toISOString().slice(0, 10));
+  const todayIst = toIstDateString(new Date());
+  const [dateStr, setDateStr] = useState(todayIst);
   const [inTime, setInTime] = useState('09:30');
   const [outTime, setOutTime] = useState('18:30');
   const [reason, setReason] = useState('');
@@ -38,6 +48,9 @@ export default function AttendanceActionsScreen() {
   const [manualStatus, setManualStatus] = useState<AttendanceStatus>(AttendanceStatus.PRESENT);
   const [manualRemarks, setManualRemarks] = useState('Verified by HR register');
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: corrections = [], refetch: refetchCorr } = useQuery({
     queryKey: ['attendance-corrections'],
@@ -51,26 +64,44 @@ export default function AttendanceActionsScreen() {
   });
 
   const empLookup = Object.fromEntries(team.map((e) => [e.id, e]));
-  const selectedManualEmp = manualEmpId || team[0]?.id || '';
+  const manualTeam =
+    viewingAsRole === Role.HR_ADMIN
+      ? team.filter((e) => e.id !== user?.employeeId)
+      : team;
+  const selectedManualEmp = manualEmpId || manualTeam[0]?.id || '';
 
-  const submitCorrection = async () => {
+  const submitCorrection = () => {
     setMsg(null);
-    try {
-      await apiRequest('/attendance/corrections', {
-        method: 'POST',
-        body: {
-          attendanceDate: dateStr,
-          requestedInIso: `${dateStr}T${inTime}:00+05:30`,
-          requestedOutIso: `${dateStr}T${outTime}:00+05:30`,
-          reason: reason.trim(),
-        },
-      });
-      setReason('');
-      setMsg('Attendance correction submitted for manager review.');
-      await refetchCorr();
-    } catch (err: any) {
-      setMsg(err?.message ?? 'Failed to submit correction');
+    setIsErr(false);
+    if (dateStr > todayIst) {
+      showError('Invalid Date', 'Attendance correction can only be requested for past or current dates, not future dates.');
+      return;
     }
+    if (reason.trim().length < 5) {
+      showError('Reason Required', 'Enter a correction reason (at least 5 characters).');
+      return;
+    }
+    confirmAction({
+      title: 'Submit Attendance Correction?',
+      message: `Request correction for ${dateStr} (${inTime} – ${outTime})?`,
+      confirmLabel: 'Yes, Submit',
+      cancelLabel: 'No',
+      successTitle: 'Correction Submitted',
+      onConfirm: async () => {
+        await apiRequest('/attendance/corrections', {
+          method: 'POST',
+          body: {
+            attendanceDate: dateStr,
+            requestedInIso: `${dateStr}T${inTime}:00+05:30`,
+            requestedOutIso: `${dateStr}T${outTime}:00+05:30`,
+            reason: reason.trim(),
+          },
+        });
+        setReason('');
+        await refetchCorr();
+        return `Your correction request for ${dateStr} has been sent for manager review.`;
+      },
+    });
   };
 
   const reviewCorrection = async (id: string, decision: 'APPROVED' | 'REJECTED', rejectionReason?: string) => {
@@ -78,46 +109,73 @@ export default function AttendanceActionsScreen() {
       method: 'PATCH',
       body: { decision, rejectionReason },
     });
-    await refetchCorr();
+    await Promise.all([
+      refetchCorr(),
+      queryClient.invalidateQueries({ queryKey: ['attendance-daily'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-manager'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-hr'] }),
+    ]);
   };
 
-  const submitManual = async () => {
-    setMsg(null);
+  const submitManual = () => {
     if (!selectedManualEmp) return;
-    try {
-      await apiRequest('/attendance/manual', {
-        method: 'POST',
-        body: {
-          employeeId: selectedManualEmp,
-          attendanceDate: dateStr,
-          status: manualStatus,
-          firstInIso: `${dateStr}T${inTime}:00+05:30`,
-          lastOutIso: `${dateStr}T${outTime}:00+05:30`,
-          remarks: manualRemarks.trim(),
-        },
-      });
-      setMsg(`Manual attendance (${manualStatus}) saved for ${dateStr}.`);
-    } catch (err: any) {
-      setMsg(err?.message ?? 'Manual entry failed');
-    }
+    confirmAction({
+      title: 'Save Manual Attendance?',
+      message: `Mark attendance as ${manualStatus} for ${dateStr}?`,
+      confirmLabel: 'Yes, Save',
+      cancelLabel: 'No',
+      successTitle: 'Attendance Saved',
+      onConfirm: async () => {
+        await apiRequest('/attendance/manual', {
+          method: 'POST',
+          body: {
+            employeeId: selectedManualEmp,
+            attendanceDate: dateStr,
+            status: manualStatus,
+            firstInIso: `${dateStr}T${inTime}:00+05:30`,
+            lastOutIso: `${dateStr}T${outTime}:00+05:30`,
+            remarks: manualRemarks.trim(),
+          },
+        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['attendance-daily'] }),
+          queryClient.invalidateQueries({ queryKey: ['dashboard-hr'] }),
+        ]);
+        return `Manual attendance (${manualStatus}) saved for ${dateStr}.`;
+      },
+    });
   };
 
   const pendingApprovals = corrections.filter(
     (c) => c.status === 'PENDING' && c.employeeId !== user?.employeeId,
   );
+  const myCorrections = corrections.filter(
+    (c) => !user?.employeeId || c.employeeId === user.employeeId,
+  );
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
       {msg ? (
-        <LedgerCard style={{ backgroundColor: Colors.presentBg }}>
-          <Text style={[Typography.caption, { color: Colors.presentInk }]}>{msg}</Text>
+        <LedgerCard style={{ backgroundColor: isErr ? Colors.absentBg : Colors.presentBg }}>
+          <Text
+            style={[
+              Typography.caption,
+              { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' },
+            ]}
+          >
+            {msg}
+          </Text>
         </LedgerCard>
       ) : null}
 
       <LedgerCard style={styles.card}>
         <Text style={Typography.h2}>Request Attendance Correction</Text>
-        <Text style={Typography.caption}>Date (YYYY-MM-DD)</Text>
-        <TextInput value={dateStr} onChangeText={setDateStr} style={[styles.input, Typography.tabular]} />
+        <DatePickerField label="Attendance Date" value={dateStr} maxDate={todayIst} onChange={setDateStr} />
         <View style={styles.row}>
           <TextInput value={inTime} onChangeText={setInTime} placeholder="09:30" style={[styles.input, { flex: 1 }]} />
           <TextInput value={outTime} onChangeText={setOutTime} placeholder="18:30" style={[styles.input, { flex: 1 }]} />
@@ -128,8 +186,12 @@ export default function AttendanceActionsScreen() {
           placeholder="e.g. Missed gate punch during power cut"
           style={styles.input}
         />
-        <Pressable onPress={() => void submitCorrection()} style={styles.btn}>
-          <Text style={styles.btnText}>Submit Correction</Text>
+        <Pressable
+          disabled={busy}
+          onPress={submitCorrection}
+          style={[styles.btn, busy && { opacity: 0.6 }]}
+        >
+          <Text style={styles.btnText}>{busy ? 'Submitting...' : 'Submit Correction'}</Text>
         </Pressable>
       </LedgerCard>
 
@@ -137,7 +199,7 @@ export default function AttendanceActionsScreen() {
         <LedgerCard style={styles.card}>
           <Text style={Typography.h2}>Manual Attendance Override (HR)</Text>
           <View style={styles.chipRow}>
-            {team.slice(0, 6).map((emp) => (
+            {manualTeam.slice(0, 6).map((emp) => (
               <Pressable
                 key={emp.id}
                 onPress={() => setManualEmpId(emp.id)}
@@ -171,7 +233,7 @@ export default function AttendanceActionsScreen() {
             placeholder="Override remarks..."
             style={styles.input}
           />
-          <Pressable onPress={() => void submitManual()} style={styles.btn}>
+          <Pressable onPress={submitManual} style={styles.btn}>
             <Text style={styles.btnText}>Save Manual Entry</Text>
           </Pressable>
         </LedgerCard>
@@ -185,8 +247,8 @@ export default function AttendanceActionsScreen() {
             return (
               <ApprovalActionCard
                 key={c.id}
-                employeeName={emp ? `${emp.firstName} ${emp.lastName}` : c.employeeId}
-                employeeCode={emp?.employeeCode ?? null}
+                employeeName={c.employeeName ?? (emp ? `${emp.firstName} ${emp.lastName}` : c.employeeId)}
+                employeeCode={c.employeeCode ?? emp?.employeeCode ?? null}
                 requestTag="CORRECTION"
                 dateRangeLabel={c.attendanceDate}
                 reason={c.reason}
@@ -197,15 +259,53 @@ export default function AttendanceActionsScreen() {
           })}
         </View>
       ) : null}
+
+      <View style={{ gap: Spacing.sm }}>
+        <Text style={Typography.micro}>MY CORRECTION REQUESTS</Text>
+        {myCorrections.length === 0 ? (
+          <LedgerCard>
+            <Text style={Typography.body}>No correction requests submitted yet.</Text>
+          </LedgerCard>
+        ) : (
+          myCorrections.map((c) => (
+            <LedgerCard key={c.id} style={styles.card}>
+              <View style={styles.histRow}>
+                <Text style={[Typography.h3, Typography.tabular, { flex: 1, flexShrink: 1 }]}>
+                  {c.attendanceDate}
+                </Text>
+                <StatusBadge
+                  label={c.status}
+                  tone={
+                    c.status === 'APPROVED'
+                      ? 'present'
+                      : c.status === 'REJECTED'
+                        ? 'absent'
+                        : 'late'
+                  }
+                />
+              </View>
+              <Text style={Typography.body}>{c.reason}</Text>
+              {c.rejectionReason ? (
+                <Text style={[Typography.caption, { color: Colors.absentInk }]}>
+                  Note: {c.rejectionReason}
+                </Text>
+              ) : null}
+            </LedgerCard>
+          ))
+        )}
+      </View>
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.md },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
   card: { gap: Spacing.sm },
   row: { flexDirection: 'row', gap: Spacing.sm },
+  histRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: Spacing.sm },
   input: {
     borderWidth: 1,
     borderColor: Colors.borderStrong,

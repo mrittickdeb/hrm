@@ -76,7 +76,7 @@ export default function PayrollScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.md },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
   cockpitBtn: {
     backgroundColor: Colors.brandPrimary,
     borderRadius: Radii.control,

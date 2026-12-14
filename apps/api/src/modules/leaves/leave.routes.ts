@@ -237,12 +237,11 @@ export function registerLeaveRoutes(
       if (!existing) throw notFound('Leave request not found');
       assertCanAccessEmployee(request.accessScope, existing.employeeId);
 
-      // Managers cannot approve their own leave
       if (
         existing.employeeId === request.authUser!.employeeId &&
-        request.authUser!.role === Role.MANAGER
+        (request.authUser!.role === Role.MANAGER || request.authUser!.role === Role.HR_ADMIN)
       ) {
-        throw forbidden('Managers cannot approve their own leave request');
+        throw forbidden('You cannot approve or reject your own leave request');
       }
 
       const year = Number(existing.startDate.slice(0, 4));
@@ -316,6 +315,10 @@ export function registerLeaveRoutes(
     }
 
     const cancelled = await leaveStore.cancelRequestAtomic({ requestId: id });
+    if (existing.status === ApprovalStatus.APPROVED) {
+      const dates = enumerateCalendarDates(existing.startDate, existing.endDate);
+      await attendanceStore.clearApprovedLeaveDays(existing.employeeId, dates, existing.leaveCode);
+    }
     return reply.send({ success: true, data: cancelled, requestId: request.requestId });
   });
 

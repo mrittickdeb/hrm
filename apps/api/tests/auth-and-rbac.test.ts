@@ -298,4 +298,81 @@ describe('Auth, RBAC, Audit & File Presign Integration', () => {
     expect(verifyHmacSignature(secret, ts, body, sig)).toBe(true);
     expect(verifyHmacSignature(secret, ts, body + 'x', sig)).toBe(false);
   });
+
+  it('blocks Manager self-approval on corrections, shift swaps, KPIs, recognitions, and payroll analytics', async () => {
+    const mgrLogin = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { identifier: 'mgr@sukhochaya.in', password: 'Secret@123', deviceId: 'dev_mgr_self' },
+    });
+    const mgrToken = mgrLogin.json().data.accessToken;
+
+    // 1. Manager submits own correction then tries to approve it -> 403
+    const corrCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/attendance/corrections',
+      headers: { authorization: `Bearer ${mgrToken}` },
+      payload: {
+        attendanceDate: '2026-12-01',
+        requestedInIso: '2026-12-01T09:30:00+05:30',
+        requestedOutIso: '2026-12-01T18:30:00+05:30',
+        reason: 'Missed gate swipe on Dec 1',
+      },
+    });
+    expect(corrCreate.statusCode).toBe(201);
+    const corrId = corrCreate.json().data.id;
+
+    const selfCorrReview = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/attendance/corrections/${corrId}/review`,
+      headers: { authorization: `Bearer ${mgrToken}` },
+      payload: { decision: 'APPROVED' },
+    });
+    expect(selfCorrReview.statusCode).toBe(403);
+
+    // 2. Manager submits own shift swap then tries to approve it -> 403
+    const swapCreate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/shifts/swaps',
+      headers: { authorization: `Bearer ${mgrToken}` },
+      payload: {
+        targetEmployeeId: 'emp_ramesh',
+        rosterDate: '2026-12-15',
+        reason: 'Need morning shift coverage',
+      },
+    });
+    expect(swapCreate.statusCode).toBe(201);
+    const swapId = swapCreate.json().data.id;
+
+    const selfSwapReview = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/shifts/swaps/${swapId}/review`,
+      headers: { authorization: `Bearer ${mgrToken}` },
+      payload: { decision: 'APPROVED' },
+    });
+    expect(selfSwapReview.statusCode).toBe(403);
+
+    // 3. Manager cannot award recognition badge or assign KPIs to self -> 403
+    const selfRecog = await app.inject({
+      method: 'POST',
+      url: '/api/v1/performance/recognitions',
+      headers: { authorization: `Bearer ${mgrToken}` },
+      payload: {
+        employeeId: 'emp_mgr',
+        badgeTitle: 'Self Star',
+        note: 'Awarding myself a badge',
+        month: 12,
+        year: 2026,
+      },
+    });
+    expect(selfRecog.statusCode).toBe(403);
+
+    // 4. Manager cannot access payroll analytics -> 403
+    const payrollTrend = await app.inject({
+      method: 'GET',
+      url: '/api/v1/analytics/payroll-trend',
+      headers: { authorization: `Bearer ${mgrToken}` },
+    });
+    expect(payrollTrend.statusCode).toBe(403);
+  });
 });

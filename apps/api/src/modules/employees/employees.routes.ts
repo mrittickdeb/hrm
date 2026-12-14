@@ -8,7 +8,7 @@ import {
 } from '../../plugins/auth.js';
 import type { AuditStore } from '../audit/audit.store.js';
 import type { EmployeeRecord, EmployeeStore } from './employees.store.js';
-import { badRequest, notFound } from '../../utils/errors.js';
+import { badRequest, forbidden, notFound } from '../../utils/errors.js';
 
 function sanitizeEmployeeForViewer(
   emp: EmployeeRecord,
@@ -61,6 +61,21 @@ export function registerEmployeeRoutes(
 ) {
   const { employeeStore, auditStore, authenticate } = deps;
 
+  app.get('/employees/colleagues', { preHandler: [authenticate] }, async (request, reply) => {
+    const list = await employeeStore.list({});
+    const selfId = request.authUser!.employeeId;
+    const colleagues = list
+      .filter((e) => e.id !== selfId)
+      .map((e) => ({
+        id: e.id,
+        employeeCode: e.employeeCode,
+        firstName: e.firstName,
+        lastName: e.lastName,
+        departmentId: e.departmentId,
+      }));
+    return reply.send({ success: true, data: colleagues, requestId: request.requestId });
+  });
+
   app.get(
     '/employees',
     { preHandler: [authenticate, requireRoles(Role.MANAGER, Role.HR_ADMIN, Role.SUPER_ADMIN)] },
@@ -90,6 +105,12 @@ export function registerEmployeeRoutes(
       const parsed = CreateEmployeeSchema.safeParse(request.body);
       if (!parsed.success) {
         throw badRequest('Invalid employee registration payload', { issues: parsed.error.flatten() });
+      }
+      if (
+        request.authUser!.role === Role.HR_ADMIN &&
+        (parsed.data.role === Role.SUPER_ADMIN || parsed.data.role === Role.HR_ADMIN)
+      ) {
+        throw forbidden('Only Super Admin can register HR Admin or Super Admin accounts');
       }
       const created = await employeeStore.createAtomic({
         ...parsed.data,
@@ -140,6 +161,9 @@ export function registerEmployeeRoutes(
 
       const existing = await employeeStore.findById(id);
       if (!existing) throw notFound('Employee not found');
+      if (existing.role === Role.SUPER_ADMIN && request.authUser!.role === Role.HR_ADMIN) {
+        throw forbidden('HR Admin cannot modify a Super Admin employee profile');
+      }
 
       // Manager hierarchy cycle guard
       if (parsed.data.managerId !== undefined && parsed.data.managerId !== null) {

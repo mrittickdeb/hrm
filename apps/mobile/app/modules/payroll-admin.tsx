@@ -5,6 +5,7 @@ import { PayrollRunStatus, formatInr } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { StatusBadge } from '../../src/components/StatusBadge';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 
 interface PayrollRunVm {
@@ -24,64 +25,108 @@ export default function PayrollAdminScreen() {
   const [month, setMonth] = useState(String(now.getUTCMonth() + 1));
   const [utrRef, setUtrRef] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: runs = [], refetch } = useQuery({
     queryKey: ['payroll-runs'],
     queryFn: () => apiRequest<PayrollRunVm[]>('/payroll/runs'),
   });
 
-  const triggerRun = async () => {
-    setMsg(null);
-    try {
-      const res = await apiRequest<{ warnings: Array<{ employeeCode: string; issue: string }> }>(
-        '/payroll/runs',
-        {
-          method: 'POST',
-          body: { year: Number(year), month: Number(month) },
-        },
-      );
-      setMsg(
-        res.warnings.length > 0
-          ? `Payroll calculated with ${res.warnings.length} warning(s)`
-          : 'Payroll calculated cleanly!',
-      );
-      await refetch();
-    } catch (err: any) {
-      setMsg(err?.message ?? 'Payroll run failed');
-    }
+  const triggerRun = () => {
+    confirmAction({
+      title: 'Run Monthly Payroll?',
+      message: `Calculate payroll for ${String(month).padStart(2, '0')}/${year}?`,
+      confirmLabel: 'Yes, Calculate',
+      cancelLabel: 'No',
+      successTitle: 'Payroll Calculated',
+      onConfirm: async () => {
+        const res = await apiRequest<{ warnings: Array<{ employeeCode: string; issue: string }> }>(
+          '/payroll/runs',
+          {
+            method: 'POST',
+            body: { year: Number(year), month: Number(month) },
+          },
+        );
+        await refetch();
+        if (res.warnings.length > 0) {
+          const preview = res.warnings
+            .slice(0, 5)
+            .map((w) => `• ${w.employeeCode}: ${w.issue}`)
+            .join('\n');
+          const moreCount = res.warnings.length > 5 ? `\n(+${res.warnings.length - 5} more)` : '';
+          return `Payroll calculated with ${res.warnings.length} warning(s):\n${preview}${moreCount}`;
+        }
+        return 'Payroll calculated cleanly!';
+      },
+    });
   };
 
-  const lockRun = async (id: string) => {
-    await apiRequest(`/payroll/runs/${id}/lock`, { method: 'POST' });
-    setMsg('Payroll locked and attendance frozen for the month.');
-    await refetch();
+  const lockRun = (r: PayrollRunVm) => {
+    confirmAction({
+      title: 'Lock Payroll & Release Payslips?',
+      message: `Locking ${String(r.month).padStart(2, '0')}/${r.year} freezes attendance for that month and publishes payslips.`,
+      confirmLabel: 'Yes, Lock Payroll',
+      cancelLabel: 'No',
+      destructive: true,
+      successTitle: 'Payroll Locked',
+      onConfirm: async () => {
+        await apiRequest(`/payroll/runs/${r.id}/lock`, { method: 'POST' });
+        await refetch();
+        return 'Payroll locked and payslips released to employees.';
+      },
+    });
   };
 
-  const markPaid = async (id: string) => {
+  const markPaid = (r: PayrollRunVm) => {
     if (utrRef.trim().length < 3) {
-      setMsg('Enter NEFT / UTR batch reference before marking paid.');
+      showError('Reference Required', 'Enter the Bank NEFT / UTR batch reference before marking paid.');
       return;
     }
-    await apiRequest(`/payroll/runs/${id}/mark-paid`, {
-      method: 'POST',
-      body: { paymentReference: utrRef.trim() },
+    const refText = utrRef.trim();
+    confirmAction({
+      title: 'Mark Payroll Disbursed?',
+      message: `Mark ${String(r.month).padStart(2, '0')}/${r.year} as PAID with ref "${refText}"?`,
+      confirmLabel: 'Yes, Mark Paid',
+      cancelLabel: 'No',
+      successTitle: 'Disbursement Recorded',
+      onConfirm: async () => {
+        await apiRequest(`/payroll/runs/${r.id}/mark-paid`, {
+          method: 'POST',
+          body: { paymentReference: refText },
+        });
+        setUtrRef('');
+        await refetch();
+        return 'Payroll marked PAID and employees notified.';
+      },
     });
-    setUtrRef('');
-    setMsg('Payroll marked PAID and employees notified.');
-    await refetch();
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
       <LedgerCard style={styles.card}>
         <Text style={Typography.h2}>Run Monthly Payroll</Text>
         <View style={styles.row}>
           <TextInput value={year} onChangeText={setYear} keyboardType="numeric" style={[styles.input, { flex: 1 }]} />
           <TextInput value={month} onChangeText={setMonth} keyboardType="numeric" style={[styles.input, { flex: 1 }]} />
         </View>
-        {msg ? <Text style={Typography.caption}>{msg}</Text> : null}
-        <Pressable onPress={() => void triggerRun()} style={styles.primaryBtn}>
-          <Text style={styles.primaryText}>Calculate & Preview Run</Text>
+        {msg ? (
+          <Text style={[Typography.caption, { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' }]}>
+            {msg}
+          </Text>
+        ) : null}
+        <Pressable
+          disabled={busy}
+          onPress={triggerRun}
+          style={[styles.primaryBtn, busy && { opacity: 0.6 }]}
+        >
+          <Text style={styles.primaryText}>{busy ? 'Working...' : 'Calculate & Preview Run'}</Text>
         </Pressable>
       </LedgerCard>
 
@@ -102,7 +147,7 @@ export default function PayrollAdminScreen() {
           </Text>
 
           {r.status === PayrollRunStatus.REVIEW ? (
-            <Pressable onPress={() => void lockRun(r.id)} style={styles.primaryBtn}>
+            <Pressable onPress={() => lockRun(r)} style={styles.primaryBtn}>
               <Text style={styles.primaryText}>Lock Payroll & Release Payslips</Text>
             </Pressable>
           ) : null}
@@ -115,7 +160,7 @@ export default function PayrollAdminScreen() {
                 placeholder="Bank NEFT / UTR Batch Reference..."
                 style={styles.input}
               />
-              <Pressable onPress={() => void markPaid(r.id)} style={styles.primaryBtn}>
+              <Pressable onPress={() => markPaid(r)} style={styles.primaryBtn}>
                 <Text style={styles.primaryText}>Mark Disbursed (PAID)</Text>
               </Pressable>
             </View>
@@ -123,12 +168,14 @@ export default function PayrollAdminScreen() {
         </LedgerCard>
       ))}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.md },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.md },
   card: { gap: Spacing.sm },
   row: { flexDirection: 'row', gap: Spacing.sm },
   between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

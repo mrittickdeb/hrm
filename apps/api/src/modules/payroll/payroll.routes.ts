@@ -64,6 +64,14 @@ export function registerPayrollRoutes(
       }
       const emp = await employeeStore.findById(parsed.data.employeeId);
       if (!emp) throw notFound('Employee not found');
+      if (request.authUser!.role === Role.HR_ADMIN) {
+        if (emp.id === request.authUser!.employeeId) {
+          throw forbidden('HR Admin cannot modify their own salary structure');
+        }
+        if (emp.role === Role.SUPER_ADMIN) {
+          throw forbidden('HR Admin cannot modify Super Admin salary structure');
+        }
+      }
 
       const created = await payrollStore.createSalaryStructure({
         ...parsed.data,
@@ -130,6 +138,9 @@ export function registerPayrollRoutes(
       const payslipInputs: Array<Omit<PayslipRecord, 'id' | 'payrollRunId'>> = [];
 
       for (const emp of employees) {
+        if (emp.joiningDate > endDate || (emp.exitDate && emp.exitDate < startDate)) {
+          continue;
+        }
         const structures = await payrollStore.getEffectiveStructuresForMonth(emp.id, year, month);
         if (structures.length === 0) {
           warnings.push({

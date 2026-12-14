@@ -154,12 +154,35 @@ export async function buildApp(deps: AppDependencies) {
       });
     }
 
-    if ((error as { statusCode?: number }).statusCode === 429) {
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode === 429) {
       return reply.status(429).send({
         success: false,
         error: {
           code: ErrorCode.CONFLICT,
           message: 'Too many requests, please slow down.',
+        },
+        requestId: request.requestId,
+      });
+    }
+
+    if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
+      return reply.status(statusCode).send({
+        success: false,
+        error: {
+          code: ErrorCode.VALIDATION_ERROR,
+          message: (error instanceof Error ? error.message : null) || 'Bad request',
+        },
+        requestId: request.requestId,
+      });
+    }
+
+    if ((error as { code?: string }).code === 'P2002') {
+      return reply.status(409).send({
+        success: false,
+        error: {
+          code: ErrorCode.CONFLICT,
+          message: 'A record with duplicate unique details (phone, email, or code) already exists.',
         },
         requestId: request.requestId,
       });

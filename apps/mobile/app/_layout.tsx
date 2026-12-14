@@ -1,10 +1,11 @@
 import React, { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
-import { Slot, useRootNavigationState, useRouter, useSegments } from 'expo-router';
+import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Colors } from '../src/theme/tokens';
+import { LedgerHeader } from '../src/components/LedgerHeader';
 import { useAuthStore } from '../src/stores/authStore';
 
 const queryClient = new QueryClient({
@@ -44,7 +45,37 @@ function AuthNavigationGate() {
 
   return (
     <>
-      <Slot />
+      <Stack
+        screenOptions={{
+          animation: 'slide_from_right',
+          contentStyle: { backgroundColor: Colors.canvas },
+          header: ({ options, navigation, back }) => (
+            <LedgerHeader
+              title={options.title ?? 'Sukhochaya HRMS'}
+              subtitle="SUKHOCHAYA HRMS"
+              canGoBack={Boolean(back)}
+              onBack={() => navigation.goBack()}
+            />
+          ),
+        }}
+      >
+        <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="modules/leave" options={{ title: 'Leave & Holidays' }} />
+        <Stack.Screen name="modules/shifts" options={{ title: 'Shift Roster & Swaps' }} />
+        <Stack.Screen name="modules/performance" options={{ title: 'Performance & KPIs' }} />
+        <Stack.Screen name="modules/tasks" options={{ title: 'Tasks & Work Tracker' }} />
+        <Stack.Screen name="modules/ess" options={{ title: 'HR Helpdesk (ESS)' }} />
+        <Stack.Screen name="modules/inbox" options={{ title: 'Inbox & Circulars' }} />
+        <Stack.Screen name="modules/recruitment" options={{ title: 'Recruitment' }} />
+        <Stack.Screen name="modules/reports" options={{ title: 'Reports & Analytics' }} />
+        <Stack.Screen name="modules/biometric-monitor" options={{ title: 'Biometric & Floor Monitor' }} />
+        <Stack.Screen name="modules/attendance-actions" options={{ title: 'Attendance Correction' }} />
+        <Stack.Screen name="modules/employee-create" options={{ title: 'Register Employee' }} />
+        <Stack.Screen name="modules/employee/[id]" options={{ title: 'Employee Profile' }} />
+        <Stack.Screen name="modules/payroll-admin" options={{ title: 'Payroll Run Cockpit' }} />
+        <Stack.Screen name="modules/audit-logs" options={{ title: 'System Audit Logs' }} />
+      </Stack>
       {!isHydrated ? (
         <View
           style={{

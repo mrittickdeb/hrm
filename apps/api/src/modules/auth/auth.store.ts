@@ -133,7 +133,7 @@ export class PrismaAuthStore implements AuthStore {
         data: { revokedAt: new Date(), replacedBy: next.id },
       });
       return next;
-    });
+    }, { maxWait: 10_000, timeout: 15_000 });
   }
 
   async revokeTokenFamily(familyId: string): Promise<void> {

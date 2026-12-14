@@ -112,6 +112,7 @@ export function registerDashboardRoutes(
           ? Math.round((evals.reduce((s, e) => s + e.overallRating, 0) / evals.length) * 100) / 100
           : null;
 
+      const selfEmpId = request.authUser!.employeeId;
       return reply.send({
         success: true,
         data: {
@@ -121,8 +122,10 @@ export function registerDashboardRoutes(
             (r) => r.status === AttendanceStatus.PRESENT || r.status === AttendanceStatus.LATE,
           ).length,
           lateToday: todayRows.filter((r) => r.status === AttendanceStatus.LATE).length,
-          pendingCorrections: corrections.filter((c) => c.status === ApprovalStatus.PENDING).length,
-          pendingLeaves: pendingLeaves.length,
+          pendingCorrections: corrections.filter(
+            (c) => c.status === ApprovalStatus.PENDING && c.employeeId !== selfEmpId,
+          ).length,
+          pendingLeaves: pendingLeaves.filter((l) => l.employeeId !== selfEmpId).length,
           teamAverageRating: avgRating,
         },
         requestId: request.requestId,

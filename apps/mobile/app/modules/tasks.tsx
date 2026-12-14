@@ -5,6 +5,8 @@ import { Role, TaskPriority, TaskStatus } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { StatusBadge, type BadgeTone } from '../../src/components/StatusBadge';
+import { DatePickerField } from '../../src/components/DatePickerField';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 
@@ -44,6 +46,9 @@ export default function TasksScreen() {
     new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10),
   );
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: tasks = [], refetch } = useQuery({
     queryKey: ['tasks', filterStatus],
@@ -59,46 +64,71 @@ export default function TasksScreen() {
     queryFn: () => apiRequest<EmployeeLite[]>('/employees'),
   });
 
-  const selectedAssignee = assigneeId || team[0]?.id || '';
+  const assignableTeam =
+    viewingAsRole === Role.MANAGER
+      ? team.filter((e) => e.id !== user?.employeeId)
+      : team;
+  const selectedAssignee = assigneeId || assignableTeam[0]?.id || team[0]?.id || '';
 
-  const createTask = async () => {
+  const createTask = () => {
     setMsg(null);
+    setIsErr(false);
     if (title.trim().length < 3 || !selectedAssignee) {
-      setMsg('Enter a task title and select an assignee.');
+      showError('Missing Details', 'Enter a task title (min 3 chars) and select an assignee.');
       return;
     }
-    try {
-      await apiRequest('/tasks', {
-        method: 'POST',
-        body: {
-          title: title.trim(),
-          assigneeId: selectedAssignee,
-          priority,
-          dueDateIso: `${dueDateStr}T18:00:00+05:30`,
-        },
-      });
-      setTitle('');
-      setMsg('Task assigned and employee notified.');
-      await refetch();
-    } catch (err: any) {
-      setMsg(err?.message ?? 'Failed to create task');
-    }
+    confirmAction({
+      title: 'Assign New Task?',
+      message: `Assign "${title.trim()}" (${priority}) due ${dueDateStr}?`,
+      confirmLabel: 'Yes, Assign',
+      cancelLabel: 'No',
+      successTitle: 'Task Assigned',
+      onConfirm: async () => {
+        await apiRequest('/tasks', {
+          method: 'POST',
+          body: {
+            title: title.trim(),
+            assigneeId: selectedAssignee,
+            priority,
+            dueDateIso: `${dueDateStr}T18:00:00+05:30`,
+          },
+        });
+        setTitle('');
+        await refetch();
+        return 'Task assigned and employee notified.';
+      },
+    });
   };
 
-  const advanceStatus = async (task: TaskVm) => {
+  const advanceStatus = (task: TaskVm) => {
     const next =
       task.status === TaskStatus.TODO
         ? TaskStatus.IN_PROGRESS
         : TaskStatus.COMPLETED;
-    await apiRequest(`/tasks/${task.id}/status`, {
-      method: 'PATCH',
-      body: { status: next, progressPct: next === TaskStatus.IN_PROGRESS ? 50 : 100 },
+    confirmAction({
+      title: next === TaskStatus.IN_PROGRESS ? 'Start Task?' : 'Mark Task Completed?',
+      message: `"${task.title}" will move to ${next.replace('_', ' ')}.`,
+      confirmLabel: 'Yes, Update',
+      cancelLabel: 'No',
+      successTitle: 'Task Updated',
+      onConfirm: async () => {
+        await apiRequest(`/tasks/${task.id}/status`, {
+          method: 'PATCH',
+          body: { status: next, progressPct: next === TaskStatus.IN_PROGRESS ? 50 : 100 },
+        });
+        await refetch();
+        return `Task marked ${next.replace('_', ' ')}.`;
+      },
     });
-    await refetch();
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
       {canAssign ? (
         <LedgerCard style={styles.card}>
           <Text style={Typography.h2}>Assign New Task</Text>
@@ -110,7 +140,7 @@ export default function TasksScreen() {
           />
           <Text style={Typography.micro}>ASSIGNEE</Text>
           <View style={styles.filterRow}>
-            {team.slice(0, 6).map((emp) => (
+            {(assignableTeam.length > 0 ? assignableTeam : team).map((emp) => (
               <Pressable
                 key={emp.id}
                 onPress={() => setAssigneeId(emp.id)}
@@ -136,15 +166,18 @@ export default function TasksScreen() {
               ),
             )}
           </View>
-          <TextInput
-            value={dueDateStr}
-            onChangeText={setDueDateStr}
-            placeholder="YYYY-MM-DD"
-            style={[styles.input, Typography.tabular]}
-          />
-          {msg ? <Text style={Typography.caption}>{msg}</Text> : null}
-          <Pressable onPress={() => void createTask()} style={styles.actionBtn}>
-            <Text style={styles.actionText}>Assign Task</Text>
+          <DatePickerField label="Due Date" value={dueDateStr} onChange={setDueDateStr} />
+          {msg ? (
+            <Text style={[Typography.caption, { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' }]}>
+              {msg}
+            </Text>
+          ) : null}
+          <Pressable
+            disabled={busy}
+            onPress={createTask}
+            style={[styles.actionBtn, busy && { opacity: 0.6 }]}
+          >
+            <Text style={styles.actionText}>{busy ? 'Assigning...' : 'Assign Task'}</Text>
           </Pressable>
         </LedgerCard>
       ) : null}
@@ -191,7 +224,7 @@ export default function TasksScreen() {
               />
             </View>
             {task.status !== TaskStatus.COMPLETED && task.status !== TaskStatus.CANCELLED ? (
-              <Pressable onPress={() => void advanceStatus(task)} style={styles.actionBtn}>
+              <Pressable onPress={() => advanceStatus(task)} style={styles.actionBtn}>
                 <Text style={styles.actionText}>
                   {task.status === TaskStatus.TODO ? 'Start Work (50%)' : 'Mark Completed'}
                 </Text>
@@ -201,12 +234,14 @@ export default function TasksScreen() {
         ))
       )}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.sm },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.sm },
   input: {
     borderWidth: 1,
     borderColor: Colors.borderStrong,

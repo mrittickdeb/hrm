@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import {
   EmploymentStatus,
+  LeaveCode,
   Role,
   WorkerCategory,
 } from '@sukhochaya/shared';
@@ -219,7 +220,7 @@ export class PrismaEmployeeStore implements EmployeeStore {
         },
       });
 
-      return tx.employee.create({
+      const emp = await tx.employee.create({
         data: {
           employeeCode,
           userId: user.id,
@@ -240,7 +241,18 @@ export class PrismaEmployeeStore implements EmployeeStore {
         },
         include: { user: { select: { phone: true, email: true, role: true } } },
       });
-    });
+
+      const leaveYear = new Date().getUTCFullYear();
+      await tx.leaveBalance.createMany({
+        data: [
+          { employeeId: emp.id, year: leaveYear, leaveCode: LeaveCode.CL, opening: 8 },
+          { employeeId: emp.id, year: leaveYear, leaveCode: LeaveCode.SL, opening: 7 },
+          { employeeId: emp.id, year: leaveYear, leaveCode: LeaveCode.EL, opening: 0 },
+        ],
+      });
+
+      return emp;
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return this.mapRow(created);
   }

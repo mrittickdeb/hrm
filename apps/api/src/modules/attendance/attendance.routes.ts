@@ -219,13 +219,39 @@ export function registerAttendanceRoutes(
           ? scope.employeeIds
           : undefined;
 
-    const rows = await attendanceStore.listDailyRange({
-      allowedEmployeeIds,
-      employeeId: q.employeeId,
-      startDate,
-      endDate,
+    const [rows, employees] = await Promise.all([
+      attendanceStore.listDailyRange({
+        allowedEmployeeIds,
+        employeeId: q.employeeId,
+        startDate,
+        endDate,
+      }),
+      employeeStore.list({ allowedEmployeeIds }),
+    ]);
+
+    const empMap = new Map(employees.map((e) => [e.id, e]));
+    const enriched = rows.map((r) => {
+      const emp = empMap.get(r.employeeId);
+      return {
+        ...r,
+        employeeName: emp ? `${emp.firstName} ${emp.lastName}` : null,
+        employeeCode: emp?.employeeCode ?? null,
+      };
     });
-    return reply.send({ success: true, data: rows, requestId: request.requestId });
+
+    return reply.send({ success: true, data: enriched, requestId: request.requestId });
+  });
+
+  app.get('/attendance/punches', { preHandler: [authenticate] }, async (request, reply) => {
+    const q = request.query as { employeeId?: string; date?: string };
+    const targetEmpId = q.employeeId ?? request.authUser!.employeeId;
+    if (!targetEmpId) throw forbidden('User has no linked employee profile');
+    assertCanAccessEmployee(request.accessScope, targetEmpId);
+
+    const dateStr = q.date ?? toIstDateString(new Date());
+    const raw = await attendanceStore.listPunchesForDate(targetEmpId, dateStr);
+    const filtered = raw.filter((p) => toIstDateString(p.punchTime) === dateStr);
+    return reply.send({ success: true, data: filtered, requestId: request.requestId });
   });
 
   app.post(
@@ -249,6 +275,14 @@ export function registerAttendanceRoutes(
 
       const emp = await employeeStore.findById(employeeId);
       if (!emp) throw notFound('Employee not found');
+      if (request.authUser!.role === Role.HR_ADMIN) {
+        if (emp.id === request.authUser!.employeeId) {
+          throw forbidden('HR Admin cannot manually override their own attendance');
+        }
+        if (emp.role === Role.SUPER_ADMIN) {
+          throw forbidden('HR Admin cannot override Super Admin attendance');
+        }
+      }
 
       const shift = await attendanceStore.getShiftForEmployeeDate(employeeId, attendanceDate);
       const firstIn = firstInIso ? new Date(firstInIso) : null;
@@ -293,8 +327,20 @@ export function registerAttendanceRoutes(
         : scope.level === 'TEAM'
           ? scope.employeeIds
           : undefined;
-    const rows = await attendanceStore.listCorrections(allowedEmployeeIds);
-    return reply.send({ success: true, data: rows, requestId: request.requestId });
+    const [rows, employees] = await Promise.all([
+      attendanceStore.listCorrections(allowedEmployeeIds),
+      employeeStore.list({ allowedEmployeeIds }),
+    ]);
+    const empMap = new Map(employees.map((e) => [e.id, e]));
+    const enriched = rows.map((r) => {
+      const emp = empMap.get(r.employeeId);
+      return {
+        ...r,
+        employeeName: emp ? `${emp.firstName} ${emp.lastName}` : null,
+        employeeCode: emp?.employeeCode ?? null,
+      };
+    });
+    return reply.send({ success: true, data: enriched, requestId: request.requestId });
   });
 
   app.post('/attendance/corrections', { preHandler: [authenticate] }, async (request, reply) => {
@@ -306,6 +352,10 @@ export function registerAttendanceRoutes(
       throw badRequest('Invalid correction request', { issues: parsed.error.flatten() });
     }
     const { attendanceDate, requestedInIso, requestedOutIso, reason } = parsed.data;
+    const todayIst = toIstDateString(new Date());
+    if (attendanceDate > todayIst) {
+      throw badRequest('Attendance correction can only be requested for past or current dates, not future dates');
+    }
     const year = Number(attendanceDate.slice(0, 4));
     const month = Number(attendanceDate.slice(5, 7));
     if (await attendanceStore.isMonthLockedForPayroll(year, month)) {
@@ -335,6 +385,13 @@ export function registerAttendanceRoutes(
       const corr = await attendanceStore.findCorrectionById(id);
       if (!corr) throw notFound('Correction request not found');
       assertCanAccessEmployee(request.accessScope, corr.employeeId);
+
+      if (
+        corr.employeeId === request.authUser!.employeeId &&
+        (request.authUser!.role === Role.MANAGER || request.authUser!.role === Role.HR_ADMIN)
+      ) {
+        throw forbidden('You cannot approve or reject your own attendance correction');
+      }
 
       if (corr.status !== ApprovalStatus.PENDING) {
         throw conflict('Correction request has already been reviewed');

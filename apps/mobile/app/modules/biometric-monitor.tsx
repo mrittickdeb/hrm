@@ -5,6 +5,7 @@ import { Role } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { StatusBadge, type BadgeTone } from '../../src/components/StatusBadge';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 
@@ -14,8 +15,20 @@ interface MonitorEntry {
   name: string;
   workerCategory: string;
   status: string;
+  firstIn: string | null;
+  lastOut: string | null;
   lateByMinutes: number;
   overtimeMinutes: number;
+}
+
+function formatIstTime(iso: string | null): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
 }
 
 interface DeviceVm {
@@ -57,6 +70,9 @@ export default function BiometricMonitorScreen() {
   const [deviceName, setDeviceName] = useState('');
   const [selectedMapEmp, setSelectedMapEmp] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: monitor, refetch, isRefetching } = useQuery({
     queryKey: ['live-monitor'],
@@ -89,45 +105,71 @@ export default function BiometricMonitorScreen() {
     queryFn: () => apiRequest<EmployeeLite[]>('/employees'),
   });
 
-  const registerDevice = async () => {
-    setMsg(null);
+  const registerDevice = () => {
     const locationId = orgMeta?.locations[0]?.id;
     if (!deviceCode.trim() || !deviceName.trim() || !locationId) {
-      setMsg('Enter device code and scanner name.');
+      showError('Missing Details', 'Enter device code and scanner name.');
       return;
     }
-    const res = await apiRequest<{ device: DeviceVm; plainSecret: string }>('/biometric/devices', {
-      method: 'POST',
-      body: { deviceCode: deviceCode.trim(), name: deviceName.trim(), locationId },
+    confirmAction({
+      title: 'Register Biometric Device?',
+      message: `Register scanner ${deviceCode.trim().toUpperCase()} (${deviceName.trim()})?`,
+      confirmLabel: 'Yes, Register',
+      cancelLabel: 'No',
+      successTitle: 'Device Registered',
+      onConfirm: async () => {
+        const res = await apiRequest<{ device: DeviceVm; plainSecret: string }>('/biometric/devices', {
+          method: 'POST',
+          body: { deviceCode: deviceCode.trim(), name: deviceName.trim(), locationId },
+        });
+        setDeviceCode('');
+        setDeviceName('');
+        await refetchDevices();
+        return `Registered ${res.device.deviceCode}. Copy secret once:\n${res.plainSecret}`;
+      },
     });
-    setDeviceCode('');
-    setDeviceName('');
-    setMsg(`Registered ${res.device.deviceCode}. Copy secret once: ${res.plainSecret}`);
-    await refetchDevices();
   };
 
-  const mapBiometricId = async (bioUserId: string) => {
+  const mapBiometricId = (bioUserId: string) => {
     const empId = selectedMapEmp[bioUserId] || employees[0]?.id;
     if (!empId) return;
-    const res = await apiRequest<{ replayedCount: number }>(
-      `/biometric/unmapped/${encodeURIComponent(bioUserId)}/map`,
-      { method: 'POST', body: { employeeId: empId } },
-    );
-    setMsg(`Mapped ID ${bioUserId} and replayed ${res.replayedCount} queued punch(es).`);
-    await Promise.all([refetchUnmapped(), refetch()]);
+    confirmAction({
+      title: `Map Badge ${bioUserId}?`,
+      message: 'Link this biometric badge ID to the selected employee and replay queued punches?',
+      confirmLabel: 'Yes, Map',
+      cancelLabel: 'No',
+      successTitle: 'Mapped & Replayed',
+      onConfirm: async () => {
+        const res = await apiRequest<{ replayedCount: number }>(
+          `/biometric/unmapped/${encodeURIComponent(bioUserId)}/map`,
+          { method: 'POST', body: { employeeId: empId } },
+        );
+        await Promise.all([refetchUnmapped(), refetch()]);
+        return `Mapped ID ${bioUserId} and replayed ${res.replayedCount} queued punch(es).`;
+      },
+    });
   };
 
   const uniqueUnmappedIds = Array.from(new Set(unmapped.map((u) => u.biometricUserId)));
 
   return (
+    <>
     <ScrollView
       style={styles.screen}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
     >
       {msg ? (
-        <LedgerCard style={{ backgroundColor: Colors.presentBg }}>
-          <Text style={[Typography.caption, { color: Colors.presentInk }]}>{msg}</Text>
+        <LedgerCard style={{ backgroundColor: isErr ? Colors.absentBg : Colors.presentBg }}>
+          <Text
+            style={[
+              Typography.caption,
+              { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' },
+            ]}
+          >
+            {msg}
+          </Text>
         </LedgerCard>
       ) : null}
 
@@ -150,7 +192,7 @@ export default function BiometricMonitorScreen() {
                 style={[styles.input, { flex: 2 }]}
               />
             </View>
-            <Pressable onPress={() => void registerDevice()} style={styles.btn}>
+            <Pressable onPress={registerDevice} style={styles.btn}>
               <Text style={styles.btnText}>Register Biometric Device</Text>
             </Pressable>
           </LedgerCard>
@@ -201,7 +243,7 @@ export default function BiometricMonitorScreen() {
                         </Pressable>
                       ))}
                     </View>
-                    <Pressable onPress={() => void mapBiometricId(bioId)} style={styles.btn}>
+                    <Pressable onPress={() => mapBiometricId(bioId)} style={styles.btn}>
                       <Text style={styles.btnText}>Map & Replay Punches</Text>
                     </Pressable>
                   </LedgerCard>
@@ -218,13 +260,21 @@ export default function BiometricMonitorScreen() {
       {(monitor?.entries ?? []).map((entry) => (
         <LedgerCard key={entry.employeeId} style={styles.card}>
           <View style={styles.row}>
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={Typography.h3}>{entry.name}</Text>
               <Text style={[Typography.caption, Typography.tabular]}>
                 {entry.employeeCode} · {entry.workerCategory}
               </Text>
             </View>
             <StatusBadge label={entry.status} tone={toneForStatus(entry.status)} />
+          </View>
+          <View style={styles.punchStrip}>
+            <Text style={[Typography.caption, Typography.tabular]}>
+              In: <Text style={{ fontWeight: '700', color: Colors.inkPrimary }}>{formatIstTime(entry.firstIn)}</Text>
+            </Text>
+            <Text style={[Typography.caption, Typography.tabular]}>
+              Out: <Text style={{ fontWeight: '700', color: Colors.inkPrimary }}>{formatIstTime(entry.lastOut)}</Text>
+            </Text>
           </View>
           {entry.lateByMinutes > 0 || entry.overtimeMinutes > 0 ? (
             <Text style={[Typography.caption, Typography.tabular]}>
@@ -235,14 +285,24 @@ export default function BiometricMonitorScreen() {
         </LedgerCard>
       ))}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.sm },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.sm },
   card: { gap: 6 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  punchStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.canvas,
+    borderRadius: Radii.badge,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+  },
   input: {
     borderWidth: 1,
     borderColor: Colors.borderStrong,

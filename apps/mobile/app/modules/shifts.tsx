@@ -5,6 +5,8 @@ import { Role } from '@sukhochaya/shared';
 import { Colors, Radii, Spacing, Typography } from '../../src/theme/tokens';
 import { LedgerCard } from '../../src/components/LedgerCard';
 import { StatusBadge } from '../../src/components/StatusBadge';
+import { DatePickerField } from '../../src/components/DatePickerField';
+import { ActionFeedbackModal, useActionFeedback } from '../../src/components/ActionConfirmModal';
 import { apiRequest } from '../../src/services/apiClient';
 import { useAuthStore } from '../../src/stores/authStore';
 
@@ -55,6 +57,9 @@ export default function ShiftsScreen() {
   const [swapDate, setSwapDate] = useState(new Date().toISOString().slice(0, 10));
   const [swapReason, setSwapReason] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [isErr, setIsErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { confirmAction, showError, modalProps } = useActionFeedback();
 
   const { data: templates = [] } = useQuery({
     queryKey: ['shift-templates'],
@@ -77,6 +82,17 @@ export default function ShiftsScreen() {
     queryFn: () => apiRequest<EmployeeLite[]>('/employees'),
   });
 
+  const { data: colleagues = [] } = useQuery({
+    queryKey: ['shift-colleagues'],
+    queryFn: () => apiRequest<Array<{ id: string; firstName: string; lastName: string; employeeCode: string }>>('/employees/colleagues'),
+  });
+
+  const assignableTeam =
+    viewingAsRole === Role.MANAGER
+      ? team.filter((e) => e.id !== user?.employeeId)
+      : team;
+  const selectedColleagueId = swapTargetId || colleagues[0]?.id || '';
+
   const templateMap = Object.fromEntries(templates.map((t) => [t.id, t]));
   const activeShiftId = selectedShiftId || templates[0]?.id || '';
 
@@ -86,59 +102,103 @@ export default function ShiftsScreen() {
     );
   };
 
-  const assignRoster = async () => {
+  const assignRoster = () => {
     setMsg(null);
-    const empIds = selectedEmpIds.length > 0 ? selectedEmpIds : team.slice(0, 3).map((e) => e.id);
+    setIsErr(false);
+    const empIds =
+      selectedEmpIds.length > 0 ? selectedEmpIds : assignableTeam.slice(0, 3).map((e) => e.id);
     if (!activeShiftId || empIds.length === 0) {
-      setMsg('Select shift template and employees.');
+      showError('Missing Selection', 'Select a shift template and at least one employee.');
       return;
     }
-    const res = await apiRequest<{ assignedSlots: number }>('/shifts/roster/assign', {
-      method: 'POST',
-      body: {
-        mode: 'DIRECT',
-        employeeIds: empIds,
-        shiftTemplateIds: [activeShiftId],
-        startDate,
-        endDate,
-        weeklyOffWeekday: 0,
+    confirmAction({
+      title: 'Assign Shift Roster?',
+      message: `Assign shift to ${empIds.length} employee(s) from ${startDate} to ${endDate}?`,
+      confirmLabel: 'Yes, Assign',
+      cancelLabel: 'No',
+      successTitle: 'Roster Assigned',
+      onConfirm: async () => {
+        const res = await apiRequest<{ assignedSlots: number }>('/shifts/roster/assign', {
+          method: 'POST',
+          body: {
+            mode: 'DIRECT',
+            employeeIds: empIds,
+            shiftTemplateIds: [activeShiftId],
+            startDate,
+            endDate,
+            weeklyOffWeekday: 0,
+          },
+        });
+        await refetchRoster();
+        return `Assigned ${res.assignedSlots} shift roster slot(s).`;
       },
     });
-    setMsg(`Assigned ${res.assignedSlots} roster slot(s).`);
-    await refetchRoster();
   };
 
-  const requestSwap = async () => {
+  const requestSwap = () => {
     setMsg(null);
-    if (!swapTargetId.trim() || swapReason.trim().length < 5) {
-      setMsg('Enter colleague ID and reason (min 5 chars).');
+    setIsErr(false);
+    if (!selectedColleagueId || swapReason.trim().length < 5) {
+      showError('Missing Details', 'Select a colleague and enter a reason (min 5 characters).');
       return;
     }
-    await apiRequest('/shifts/swaps', {
-      method: 'POST',
-      body: { targetEmployeeId: swapTargetId.trim(), rosterDate: swapDate, reason: swapReason.trim() },
-    });
-    setSwapReason('');
-    setMsg('Shift swap request submitted.');
-    await refetchSwaps();
-  };
-
-  const reviewSwap = async (id: string, decision: 'APPROVED' | 'REJECTED') => {
-    await apiRequest(`/shifts/swaps/${id}/review`, {
-      method: 'PATCH',
-      body: {
-        decision,
-        ...(decision === 'REJECTED' ? { rejectionReason: 'Shift coverage conflict' } : {}),
+    confirmAction({
+      title: 'Submit Shift Swap?',
+      message: `Request shift swap on ${swapDate}?`,
+      confirmLabel: 'Yes, Submit',
+      cancelLabel: 'No',
+      successTitle: 'Swap Requested',
+      onConfirm: async () => {
+        await apiRequest('/shifts/swaps', {
+          method: 'POST',
+          body: { targetEmployeeId: selectedColleagueId, rosterDate: swapDate, reason: swapReason.trim() },
+        });
+        setSwapReason('');
+        await refetchSwaps();
+        return 'Your shift swap request has been submitted.';
       },
     });
-    await Promise.all([refetchSwaps(), refetchRoster()]);
+  };
+
+  const reviewSwap = (id: string, decision: 'APPROVED' | 'REJECTED') => {
+    confirmAction({
+      title: decision === 'APPROVED' ? 'Approve Shift Swap?' : 'Reject Shift Swap?',
+      message: `${decision === 'APPROVED' ? 'Approve' : 'Reject'} this colleague shift swap request?`,
+      confirmLabel: decision === 'APPROVED' ? 'Yes, Approve' : 'Yes, Reject',
+      cancelLabel: 'No',
+      destructive: decision === 'REJECTED',
+      successTitle: decision === 'APPROVED' ? 'Swap Approved' : 'Swap Rejected',
+      onConfirm: async () => {
+        await apiRequest(`/shifts/swaps/${id}/review`, {
+          method: 'PATCH',
+          body: {
+            decision,
+            ...(decision === 'REJECTED' ? { rejectionReason: 'Shift coverage conflict' } : {}),
+          },
+        });
+        await Promise.all([refetchSwaps(), refetchRoster()]);
+        return `Shift swap ${decision.toLowerCase()}.`;
+      },
+    });
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+    >
       {msg ? (
-        <LedgerCard style={{ backgroundColor: Colors.presentBg }}>
-          <Text style={[Typography.caption, { color: Colors.presentInk }]}>{msg}</Text>
+        <LedgerCard style={{ backgroundColor: isErr ? Colors.absentBg : Colors.presentBg }}>
+          <Text
+            style={[
+              Typography.caption,
+              { color: isErr ? Colors.absentInk : Colors.presentInk, fontWeight: '600' },
+            ]}
+          >
+            {msg}
+          </Text>
         </LedgerCard>
       ) : null}
 
@@ -159,7 +219,7 @@ export default function ShiftsScreen() {
             ))}
           </View>
           <View style={styles.chipRow}>
-            {team.slice(0, 6).map((emp) => {
+            {assignableTeam.map((emp) => {
               const chosen = selectedEmpIds.includes(emp.id);
               return (
                 <Pressable
@@ -168,17 +228,29 @@ export default function ShiftsScreen() {
                   style={[styles.chip, chosen && styles.chipActive]}
                 >
                   <Text style={[styles.chipText, chosen && styles.chipTextActive]}>
-                    {emp.firstName}
+                    {emp.firstName} ({emp.employeeCode.slice(-4)})
                   </Text>
                 </Pressable>
               );
             })}
           </View>
           <View style={styles.row}>
-            <TextInput value={startDate} onChangeText={setStartDate} style={[styles.input, { flex: 1 }]} />
-            <TextInput value={endDate} onChangeText={setEndDate} style={[styles.input, { flex: 1 }]} />
+            <DatePickerField
+              label="From Date"
+              value={startDate}
+              onChange={(d) => {
+                setStartDate(d);
+                if (d > endDate) setEndDate(d);
+              }}
+            />
+            <DatePickerField
+              label="To Date"
+              value={endDate}
+              minDate={startDate}
+              onChange={setEndDate}
+            />
           </View>
-          <Pressable onPress={() => void assignRoster()} style={styles.primaryBtn}>
+          <Pressable onPress={assignRoster} style={styles.primaryBtn}>
             <Text style={styles.primaryText}>Assign Roster</Text>
           </Pressable>
         </LedgerCard>
@@ -186,25 +258,30 @@ export default function ShiftsScreen() {
 
       <LedgerCard style={styles.card}>
         <Text style={Typography.h2}>Request Shift Swap</Text>
-        <TextInput
-          value={swapTargetId}
-          onChangeText={setSwapTargetId}
-          placeholder="Colleague Employee ID"
-          style={styles.input}
-        />
-        <TextInput
-          value={swapDate}
-          onChangeText={setSwapDate}
-          placeholder="YYYY-MM-DD"
-          style={[styles.input, Typography.tabular]}
-        />
+        <Text style={Typography.micro}>SELECT COLLEAGUE</Text>
+        <View style={styles.chipRow}>
+          {colleagues.map((col) => (
+            <Pressable
+              key={col.id}
+              onPress={() => setSwapTargetId(col.id)}
+              style={[styles.chip, selectedColleagueId === col.id && styles.chipActive]}
+            >
+              <Text
+                style={[styles.chipText, selectedColleagueId === col.id && styles.chipTextActive]}
+              >
+                {col.firstName} ({col.employeeCode.slice(-4)})
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        <DatePickerField label="Swap Date" value={swapDate} onChange={setSwapDate} />
         <TextInput
           value={swapReason}
           onChangeText={setSwapReason}
           placeholder="Reason for swap..."
           style={styles.input}
         />
-        <Pressable onPress={() => void requestSwap()} style={styles.primaryBtn}>
+        <Pressable onPress={requestSwap} style={styles.primaryBtn}>
           <Text style={styles.primaryText}>Submit Swap Request</Text>
         </Pressable>
       </LedgerCard>
@@ -219,16 +296,16 @@ export default function ShiftsScreen() {
                 <StatusBadge label={s.status} tone={s.status === 'APPROVED' ? 'present' : 'late'} />
               </View>
               <Text style={Typography.caption}>{s.reason}</Text>
-              {canManage && s.status === 'PENDING' ? (
+              {canManage && s.status === 'PENDING' && s.requesterId !== user?.employeeId ? (
                 <View style={styles.row}>
                   <Pressable
-                    onPress={() => void reviewSwap(s.id, 'REJECTED')}
+                    onPress={() => reviewSwap(s.id, 'REJECTED')}
                     style={styles.secondaryBtn}
                   >
                     <Text style={styles.secondaryText}>Reject</Text>
                   </Pressable>
                   <Pressable
-                    onPress={() => void reviewSwap(s.id, 'APPROVED')}
+                    onPress={() => reviewSwap(s.id, 'APPROVED')}
                     style={[styles.primaryBtn, { flex: 1 }]}
                   >
                     <Text style={styles.primaryText}>Approve Swap</Text>
@@ -283,12 +360,14 @@ export default function ShiftsScreen() {
         })
       )}
     </ScrollView>
+    <ActionFeedbackModal {...modalProps} />
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: Colors.canvas },
-  content: { padding: Spacing.lg, gap: Spacing.sm },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl, gap: Spacing.sm },
   card: { gap: 6 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   input: {
