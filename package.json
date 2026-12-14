@@ -15,6 +15,7 @@
     "db:generate": "pnpm --filter @sukhochaya/api db:generate",
     "db:migrate": "pnpm --filter @sukhochaya/api db:migrate",
     "db:seed": "pnpm --filter @sukhochaya/api db:seed",
-    "db:validate": "pnpm --filter @sukhochaya/api db:validate"
+    "db:validate": "pnpm --filter @sukhochaya/api db:validate",
+    "eas-build-post-install": "pnpm --filter @sukhochaya/shared build"
   }
 }

@@ -10,7 +10,8 @@
     "ios": "expo run:ios",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.json --noEmit"
+    "build": "tsc -p tsconfig.json --noEmit",
+    "eas-build-post-install": "pnpm --filter @sukhochaya/shared build"
   },
   "dependencies": {
     "@babel/runtime": "^7.26.0",
