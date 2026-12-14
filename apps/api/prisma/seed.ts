@@ -1420,15 +1420,9 @@ async function main() {
     },
   ];
 
-  for (const kt of kpiTemplates) {
-    await prisma.kpiTemplate.upsert({
-      where: { id: kt.id },
-      update: {},
-      create: kt,
-    });
-  }
+  await prisma.kpiTemplate.createMany({ data: kpiTemplates, skipDuplicates: true });
 
-  for (const emp of allSeeded) {
+  const kpiRows = allSeeded.flatMap((emp) => {
     const isSales = emp.departmentId === deptSales.id;
     const isHrDept = emp.departmentId === deptHr.id;
     const primaryTitle = isSales
@@ -1438,11 +1432,8 @@ async function main() {
         : 'Production & SLA Quality Target (%)';
     const primaryTarget = isSales ? 18 : 98;
     const primaryAchieved = isSales ? 16.5 : 96;
-
-    await prisma.kpiAssignment.upsert({
-      where: { id: `seed_kpi1_${emp.employeeCode}` },
-      update: {},
-      create: {
+    return [
+      {
         id: `seed_kpi1_${emp.employeeCode}`,
         employeeId: emp.id,
         cycleYear: currentYear,
@@ -1454,12 +1445,7 @@ async function main() {
         selfScore: 4.4,
         managerScore: emp.role === Role.SUPER_ADMIN ? null : 4.5,
       },
-    });
-
-    await prisma.kpiAssignment.upsert({
-      where: { id: `seed_kpi2_${emp.employeeCode}` },
-      update: {},
-      create: {
+      {
         id: `seed_kpi2_${emp.employeeCode}`,
         employeeId: emp.id,
         cycleYear: currentYear,
@@ -1471,33 +1457,25 @@ async function main() {
         selfScore: 4.6,
         managerScore: emp.role === Role.SUPER_ADMIN ? null : 4.6,
       },
-    });
+    ];
+  });
+  await prisma.kpiAssignment.createMany({ data: kpiRows, skipDuplicates: true });
 
-    if (emp.role !== Role.SUPER_ADMIN) {
-      await prisma.performanceEvaluation.upsert({
-        where: {
-          employeeId_cycleYear_cycleMonth: {
-            employeeId: emp.id,
-            cycleYear: prev1.year,
-            cycleMonth: prev1.month,
-          },
-        },
-        update: {},
-        create: {
-          employeeId: emp.id,
-          evaluatorId: superAdmin.userId,
-          cycleYear: prev1.year,
-          cycleMonth: prev1.month,
-          overallRating: 4.4,
-          taskScore: 92,
-          attendanceScore: 96,
-          feedback: 'Consistent execution, strong team ownership, and reliable attendance.',
-          status: emp.employeeCode === 'SKC-2026-0004' ? 'SUBMITTED' : 'ACKNOWLEDGED',
-          acknowledgedAt: emp.employeeCode === 'SKC-2026-0004' ? null : now,
-        },
-      });
-    }
-  }
+  const evalRows = allSeeded
+    .filter((emp) => emp.role !== Role.SUPER_ADMIN)
+    .map((emp) => ({
+      employeeId: emp.id,
+      evaluatorId: superAdmin.userId,
+      cycleYear: prev1.year,
+      cycleMonth: prev1.month,
+      overallRating: 4.4,
+      taskScore: 92,
+      attendanceScore: 96,
+      feedback: 'Consistent execution, strong team ownership, and reliable attendance.',
+      status: emp.employeeCode === 'SKC-2026-0004' ? 'SUBMITTED' : 'ACKNOWLEDGED',
+      acknowledgedAt: emp.employeeCode === 'SKC-2026-0004' ? null : now,
+    }));
+  await prisma.performanceEvaluation.createMany({ data: evalRows, skipDuplicates: true });
 
   const recognitions = [
     {
@@ -1537,21 +1515,18 @@ async function main() {
     },
   ];
 
-  for (const r of recognitions) {
-    await prisma.employeeRecognition.upsert({
-      where: { id: r.id },
-      update: {},
-      create: {
-        id: r.id,
-        employeeId: r.employeeId,
-        awardedById: r.awardedById,
-        badgeTitle: r.badgeTitle,
-        note: r.note,
-        month: currentMonth,
-        year: currentYear,
-      },
-    });
-  }
+  await prisma.employeeRecognition.createMany({
+    data: recognitions.map((r) => ({
+      id: r.id,
+      employeeId: r.employeeId,
+      awardedById: r.awardedById,
+      badgeTitle: r.badgeTitle,
+      note: r.note,
+      month: currentMonth,
+      year: currentYear,
+    })),
+    skipDuplicates: true,
+  });
 
   // ==========================================
   // 12. TASKS & COMMENTS (EVERY DEPARTMENT)
@@ -1679,25 +1654,22 @@ async function main() {
     },
   ];
 
-  for (const t of tasks) {
-    await prisma.task.upsert({
-      where: { id: t.id },
-      update: {},
-      create: {
-        id: t.id,
-        title: t.title,
-        description: t.description,
-        departmentId: t.deptId,
-        assigneeId: t.assigneeId,
-        createdById: t.creatorId,
-        priority: t.priority,
-        status: t.status,
-        dueDate: istTime(addCalendarDays(todayIst, t.dueOffset), '18:00'),
-        progressPct: t.progress,
-        completedAt: t.status === TaskStatus.COMPLETED ? now : null,
-      },
-    });
-  }
+  await prisma.task.createMany({
+    data: tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      description: t.description,
+      departmentId: t.deptId,
+      assigneeId: t.assigneeId,
+      createdById: t.creatorId,
+      priority: t.priority,
+      status: t.status,
+      dueDate: istTime(addCalendarDays(todayIst, t.dueOffset), '18:00'),
+      progressPct: t.progress,
+      completedAt: t.status === TaskStatus.COMPLETED ? now : null,
+    })),
+    skipDuplicates: true,
+  });
 
   await prisma.taskComment.upsert({
     where: { id: 'seed_tcmt_01' },
@@ -1842,25 +1814,22 @@ async function main() {
     },
   ];
 
-  for (const c of candidates) {
-    await prisma.candidateApplication.upsert({
-      where: { id: c.id },
-      update: {},
-      create: {
-        id: c.id,
-        jobPostingId: c.jobPostingId,
-        fullName: c.fullName,
-        phone: c.phone,
-        email: c.email,
-        resumeStorageKey: `orgs/sukhochaya/resume/${c.id}.pdf`,
-        experienceYears: c.exp,
-        expectedSalaryPaise: c.expectedPaise,
-        stage: c.stage,
-        evaluationScore: c.score,
-        evaluationNotes: c.notes,
-      },
-    });
-  }
+  await prisma.candidateApplication.createMany({
+    data: candidates.map((c) => ({
+      id: c.id,
+      jobPostingId: c.jobPostingId,
+      fullName: c.fullName,
+      phone: c.phone,
+      email: c.email,
+      resumeStorageKey: `orgs/sukhochaya/resume/${c.id}.pdf`,
+      experienceYears: c.exp,
+      expectedSalaryPaise: c.expectedPaise,
+      stage: c.stage,
+      evaluationScore: c.score,
+      evaluationNotes: c.notes,
+    })),
+    skipDuplicates: true,
+  });
 
   // ==========================================
   // 14. ESS HELPDESK REQUESTS & KYC DOCUMENTS
@@ -1922,21 +1891,18 @@ async function main() {
     },
   ];
 
-  for (const e of essList) {
-    await prisma.essRequest.upsert({
-      where: { id: e.id },
-      update: {},
-      create: {
-        id: e.id,
-        employeeId: e.employeeId,
-        category: e.category,
-        subject: e.subject,
-        status: e.status,
-        resolvedById: e.resolvedById,
-        resolutionNote: e.note,
-      },
-    });
-  }
+  await prisma.essRequest.createMany({
+    data: essList.map((e) => ({
+      id: e.id,
+      employeeId: e.employeeId,
+      category: e.category,
+      subject: e.subject,
+      status: e.status,
+      resolvedById: e.resolvedById,
+      resolutionNote: e.note,
+    })),
+    skipDuplicates: true,
+  });
 
   const docs = [
     {
@@ -1969,24 +1935,21 @@ async function main() {
     },
   ];
 
-  for (const d of docs) {
-    await prisma.employeeDocument.upsert({
-      where: { id: d.id },
-      update: {},
-      create: {
-        id: d.id,
-        employeeId: d.employeeId,
-        docType: d.docType,
-        fileName: d.fileName,
-        storageKey: `orgs/sukhochaya/employee_doc/${d.employeeId}/${d.fileName}`,
-        mimeType: d.fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
-        sizeBytes: 245760,
-        isVerified: d.verified,
-        verifiedById: d.verified ? hrAdmin1.userId : null,
-        verifiedAt: d.verified ? now : null,
-      },
-    });
-  }
+  await prisma.employeeDocument.createMany({
+    data: docs.map((d) => ({
+      id: d.id,
+      employeeId: d.employeeId,
+      docType: d.docType,
+      fileName: d.fileName,
+      storageKey: `orgs/sukhochaya/employee_doc/${d.employeeId}/${d.fileName}`,
+      mimeType: d.fileName.endsWith('.jpg') ? 'image/jpeg' : 'application/pdf',
+      sizeBytes: 245760,
+      isVerified: d.verified,
+      verifiedById: d.verified ? hrAdmin1.userId : null,
+      verifiedAt: d.verified ? now : null,
+    })),
+    skipDuplicates: true,
+  });
 
   // ==========================================
   // 15. ANNOUNCEMENTS, NOTIFICATIONS & AUDIT LOGS
@@ -2015,20 +1978,17 @@ async function main() {
     },
   ];
 
-  for (const a of announcements) {
-    await prisma.announcement.upsert({
-      where: { id: a.id },
-      update: {},
-      create: {
-        id: a.id,
-        title: a.title,
-        body: a.body,
-        category: a.category,
-        requireAck: a.requireAck,
-        publishedById: hrAdmin1.userId,
-      },
-    });
-  }
+  await prisma.announcement.createMany({
+    data: announcements.map((a) => ({
+      id: a.id,
+      title: a.title,
+      body: a.body,
+      category: a.category,
+      requireAck: a.requireAck,
+      publishedById: hrAdmin1.userId,
+    })),
+    skipDuplicates: true,
+  });
 
   console.log('[5/6] Recruitment, ESS & docs ready. Seeding notifications & audit logs...');
   const notifRows = allSeeded.flatMap((emp) => [
@@ -2096,13 +2056,7 @@ async function main() {
     },
   ];
 
-  for (const au of auditEvents) {
-    await prisma.auditLog.upsert({
-      where: { id: au.id },
-      update: {},
-      create: au,
-    });
-  }
+  await prisma.auditLog.createMany({ data: auditEvents, skipDuplicates: true });
 
   console.log(`Seed completed successfully (${allSeeded.length} employees, full demo dataset).`);
 }
